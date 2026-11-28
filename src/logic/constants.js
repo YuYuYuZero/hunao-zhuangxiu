@@ -46,6 +46,16 @@ export function rectsOverlap(a, b) {
   return a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0;
 }
 
+// 角色中心能站的地方：屋内、门洞、围栏内的院子。碰撞推挤和瞬移之后都必须落在这里面，
+// 否则角色会被推到墙外或围栏外，而外面没有回来的路。
+export function isWalkable(x, z) {
+  if (rectContains(ROOM, x, z)) return true;
+  if (x < ROOM.x1 || x > YARD.x1 || z < YARD.z0 || z > YARD.z1) return false;
+  // 右墙厚度这一段只有门洞能站
+  if (x <= ROOM.x1 + ROOM.t + 0.05) return z >= DOOR.z0 && z <= DOOR.z1;
+  return true;
+}
+
 export function distToRect(r, x, z) {
   const dx = Math.max(r.x0 - x, 0, x - r.x1);
   const dz = Math.max(r.z0 - z, 0, z - r.z1);

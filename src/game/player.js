@@ -1,5 +1,23 @@
 // 角色移动、简化碰撞（圆 vs 轴对齐盒）与动画
-import { ROOM, DOOR, YARD, TRUCK, RACK, PLAYER } from '../logic/constants.js';
+import { ROOM, DOOR, YARD, TRUCK, RACK, PLAYER, isWalkable, distToRect } from '../logic/constants.js';
+
+// 离 (x, z) 最近、角色能站下的空地：在可走区域内，且不碰任何碰撞体。找不到返回 null。
+// 新的碰撞体压在角色身上时（家具归位、瞬移到门口）用它挪人，不用 resolve 的“最小穿透方向”：
+// 家具贴墙时最小穿透方向正好穿墙，会把人推到屋外。
+export function nearestFreeSpot(x, z, r, colliders) {
+  const free = (px, pz) => isWalkable(px, pz) && colliders.every((b) => distToRect(b, px, pz) >= r + 0.02);
+  if (free(x, z)) return { x, z };
+  for (let d = 0.1; d <= 4.05; d += 0.1) {
+    const n = Math.max(16, Math.round(d * 32));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const px = x + Math.cos(a) * d;
+      const pz = z + Math.sin(a) * d;
+      if (free(px, pz)) return { x: px, z: pz };
+    }
+  }
+  return null;
+}
 
 export function staticColliders() {
   const t = 0.25;
@@ -39,6 +57,8 @@ export class Player {
       return;
     }
     const sp = PLAYER.speed * (0.35 + 0.65 * mag);
+    const px = this.x;
+    const pz = this.z;
     this.x += dir.x * sp * dt;
     this.z += dir.z * sp * dt;
     // 平滑转向
@@ -50,6 +70,26 @@ export class Player {
     this.speedK = mag;
     this.walkPhase += dt * (6 + 6 * mag);
     this.resolve(colliders);
+    // 推挤把人推出了可走区域（穿墙、翻围栏）：回到这一步之前最近的空地
+    if (!isWalkable(this.x, this.z)) {
+      const spot = nearestFreeSpot(px, pz, this.r, colliders);
+      if (spot) {
+        this.x = spot.x;
+        this.z = spot.z;
+      } else if (isWalkable(px, pz)) {
+        this.x = px;
+        this.z = pz;
+      }
+    }
+  }
+
+  // 被新出现的碰撞体压住时挪到最近的空地；返回是否站稳
+  ejectFrom(colliders) {
+    const spot = nearestFreeSpot(this.x, this.z, this.r, colliders);
+    if (!spot) return false;
+    this.x = spot.x;
+    this.z = spot.z;
+    return true;
   }
 
   resolve(colliders) {

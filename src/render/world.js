@@ -5,7 +5,7 @@ import { zoneGeometry, furnitureFootprint, FURNITURE_KINDS } from '../logic/leve
 import { MATERIAL_STYLES } from '../logic/materials.js';
 import {
   oldWallTexture, oldFloorTexture, yardTexture, grassTexture, paintTexture, floorTileTexture,
-  hazardTexture, pickMatTexture, materialIconURL,
+  hazardTexture, pickMatTexture, doorMatTexture, materialIconURL,
 } from './textures.js';
 import {
   M, box, cyl, sphere, makePlayer, makeTrash, makeFurniture, makeMaterial, makeTruck, makeRack,
@@ -158,10 +158,27 @@ export class World {
     const rx = ROOM.x1 + t / 2;
     const segA = { x: rx, z: (ROOM.z0 + DOOR.z0) / 2, w: t, d: DOOR.z0 - ROOM.z0 };
     const segB = { x: rx, z: (DOOR.z1 + ROOM.z1) / 2, w: t, d: ROOM.z1 - DOOR.z1 };
-    const lintel = { x: rx, z: (DOOR.z0 + DOOR.z1) / 2, w: t, d: DOOR.z1 - DOOR.z0, y0: 2.25, h: H - 2.25, noBase: true };
-    const right = addWall('right', [segA, segB, lintel], 'x+', (c) => c.x > ROOM.x1);
-    // 门槛
-    right.group.add(box(0.35, 0.03, DOOR.z1 - DOOR.z0, M('#b08a5a'), ROOM.x1 + 0.05, 0.015, (DOOR.z0 + DOOR.z1) / 2, false));
+    const right = addWall('right', [segA, segB], 'x+', (c) => c.x > ROOM.x1);
+    const doorZ = (DOOR.z0 + DOOR.z1) / 2;
+    // 门楣放在 deco 里：墙降成矮墙时整根隐藏。原来跟着墙一起压扁，会变成膝盖高的一道横杠，看起来像门被堵死
+    const lintelMat = mkWallMat(DOOR.z1 - DOOR.z0);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(t, H - 2.25, DOOR.z1 - DOOR.z0), [lintelMat, lintelMat, edge, edge, edge, edge]);
+    lintel.position.set(rx, 2.25 + (H - 2.25) / 2, doorZ);
+    lintel.castShadow = true;
+    right.deco.add(lintel);
+    // 门框：亮橙色，墙降低后是矮墙两端的橙色端头，一眼看出缺口
+    const jambM = M('#ff9f1c');
+    right.group.add(box(t + 0.1, 2.25, 0.14, jambM, rx, 1.125, DOOR.z0 - 0.07));
+    right.group.add(box(t + 0.1, 2.25, 0.14, jambM, rx, 1.125, DOOR.z1 + 0.07));
+    // 门口地垫：横跨门洞内外
+    this.doorMat = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.8, DOOR.z1 - DOOR.z0),
+      new THREE.MeshStandardMaterial({ map: doorMatTexture(), roughness: 0.9, emissive: '#7dffa0', emissiveIntensity: 0 }),
+    );
+    this.doorMat.rotation.x = -Math.PI / 2;
+    this.doorMat.position.set(ROOM.x1 + 0.1, 0.014, doorZ);
+    this.doorMat.receiveShadow = true;
+    this.scene.add(this.doorMat);
 
     this.wallBySide = Object.fromEntries(this.walls.map((w) => [w.side, w]));
 
@@ -235,6 +252,8 @@ export class World {
       this.labels.set('truck', { pos: new THREE.Vector3((dz.x0 + dz.x1) / 2, 2.3, (dz.z0 + dz.z1) / 2) });
       this.labels.add('rack', '🧰 材料架 · 按图选料', 'sign rack');
       this.labels.set('rack', { pos: new THREE.Vector3((pz.x0 + pz.x1) / 2 + 0.6, 2.7, (pz.z0 + pz.z1) / 2) });
+      this.labels.add('door', '🚪 门口 · 进出走这里', 'sign door');
+      this.labels.set('door', { pos: new THREE.Vector3(ROOM.x1 + 0.1, 2.9, (DOOR.z0 + DOOR.z1) / 2) });
     }
   }
 
@@ -454,10 +473,15 @@ export class World {
     this.arrows = [];
     for (let i = 0; i < 4; i++) {
       const a = makeArrow();
+      a.scale.setScalar(1.8); // 工作机位离得远，原尺寸只有几个像素
       a.visible = false;
       this.scene.add(a);
       this.arrows.push(a);
     }
+    // 「下一步」目标脚下的闪烁光圈（与交互高亮的黄圈分开）
+    this.guideRing = makeRing(0.7, '#ff7a2f');
+    this.guideRing.visible = false;
+    this.scene.add(this.guideRing);
   }
 
   // ———————————————————— 反馈 ————————————————————
@@ -849,12 +873,32 @@ export class World {
     });
   }
 
-  setArrows(points) {
+  // tone：go 去做事、door 先去门口（都是橙色，门口另有地垫闪烁）/ bad 拿错了（红）
+  setArrows(points, tone = 'go') {
+    const color = tone === 'bad' ? '#ff5252' : '#ff7a2f';
+    const g = points[0];
+    this.guideRing.visible = !!g;
+    if (g) {
+      this.guideRing.position.set(g.x, 0.04, g.z);
+      this.guideRing.material.color.set(color);
+    }
     this.arrows.forEach((a, i) => {
       const p = points[i];
       a.visible = !!p;
-      if (p) a.userData.p = p;
+      if (!p) return;
+      a.userData.p = p;
+      if (a.userData.tone !== tone) {
+        a.userData.tone = tone;
+        a.children[0].material.color.set(color);
+      }
     });
+  }
+
+  // 需要穿过门时让门口地垫和门牌跟着闪
+  setDoorCue(on) {
+    if (this.doorCue === on) return;
+    this.doorCue = on;
+    if (this.labels) this.labels.set('door', { cls: on ? 'sign door cue' : 'sign door' });
   }
 
   // simDt：模拟时间（暂停时为 0）；realDt：真实时间
@@ -882,6 +926,12 @@ export class World {
         this.ring.position.set(p.x, 0.035, p.z);
       }
     }
+    if (this.guideRing.visible) {
+      const k = (this.time * 1.2) % 1;
+      this.guideRing.scale.setScalar(0.7 + 0.6 * k);
+      this.guideRing.material.opacity = 0.85 * (1 - k);
+    }
+    if (this.doorMat) this.doorMat.material.emissiveIntensity = this.doorCue ? 0.22 + 0.22 * Math.sin(this.time * 6) : 0;
     for (const a of this.arrows) {
       if (!a.visible) continue;
       const p = a.userData.p;

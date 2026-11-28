@@ -572,6 +572,43 @@ export function pickMatTexture() {
   return t;
 }
 
+// 门口地垫：横跨门洞内外，绿底白色双向箭头（屋内 ⇄ 院子）+「门」字，任何机位下都能认出出入口
+export function doorMatTexture() {
+  if (cache.has('doormat')) return cache.get('doormat');
+  const c = canvas(240, 400); // 宽对应 x（进出方向），高对应 z（门洞宽度）
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#35a853';
+  ctx.fillRect(0, 0, 240, 400);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 220, 380);
+  ctx.fillStyle = '#ffffff';
+  const arrow = (y) => {
+    ctx.beginPath();
+    ctx.moveTo(28, y);
+    ctx.lineTo(72, y - 30);
+    ctx.lineTo(72, y - 12);
+    ctx.lineTo(168, y - 12);
+    ctx.lineTo(168, y - 30);
+    ctx.lineTo(212, y);
+    ctx.lineTo(168, y + 30);
+    ctx.lineTo(168, y + 12);
+    ctx.lineTo(72, y + 12);
+    ctx.lineTo(72, y + 30);
+    ctx.closePath();
+    ctx.fill();
+  };
+  arrow(92);
+  arrow(308);
+  ctx.font = 'bold 72px "PingFang SC","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('门', 120, 200);
+  const t = toTexture(c);
+  cache.set('doormat', t);
+  return t;
+}
+
 export function textTexture(text, { w = 512, h = 128, bg = '#ffffff', fg = '#333', font = 64 } = {}) {
   const key = `txt_${text}_${w}_${h}_${bg}_${fg}_${font}`;
   if (cache.has(key)) return cache.get(key);

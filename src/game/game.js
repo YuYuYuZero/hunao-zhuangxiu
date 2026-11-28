@@ -2,9 +2,10 @@
 import * as THREE from 'three';
 import {
   ROOM, DOOR, YARD, DROP_ZONE, PICK_ZONE, TRUCK, RACK, RANGES,
-  rectContains, rectCenter, expandRect, distToRect,
+  rectContains, rectCenter, expandRect, distToRect, isWalkable,
 } from '../logic/constants.js';
 import { zoneGeometry, furnitureFootprint, FURNITURE_KINDS } from '../logic/levels.js';
+import { nextStep } from '../logic/guide.js';
 import { MATERIAL_STYLES, MATERIAL_TYPES } from '../logic/materials.js';
 import { LevelState } from '../logic/state.js';
 import { PauseManager } from '../logic/pause.js';
@@ -262,6 +263,8 @@ export class Game {
     const dir = this.camRig.screenToWorld(mv.x, mv.y);
     const dl = Math.hypot(dir.x, dir.z) || 1;
     this.player.move({ x: dir.x / dl, z: dir.z / dl }, mv.mag, dt, this.colliders);
+    // 兜底：不管什么原因到了墙外/围栏外，自动送回门口，不让玩家困在外面
+    if (!isWalkable(this.player.x, this.player.z)) this.unstuck('角色卡到了墙外，已送回门口，手上的东西和进度都保留');
 
     // 施工推进
     if (this.building) {
@@ -613,7 +616,8 @@ export class Game {
         });
         sfx.play('snap');
         this.colliders.push(furnitureFootprint(f.kind, f.x, f.z, f.rot));
-        P.resolve(this.colliders);
+        // 家具落在人身上时把人挪到旁边的空地（不能按最小穿透推：贴墙家具会把人推到墙外）
+        P.ejectFrom(this.colliders);
         break;
       }
     }
@@ -729,12 +733,12 @@ export class Game {
   }
 
   // 免费脱困：保持物品类型和任务状态，不复制物品
-  unstuck() {
+  unstuck(message = '已回到门口，手上的东西和进度都保留') {
     this.stopBuilding();
     this.player.x = this.level.spawn.x;
     this.player.z = this.level.spawn.z;
     this.player.facing = -Math.PI / 2;
-    this.player.resolve(this.colliders);
+    this.player.ejectFrom(this.colliders);
     const st = this.state;
     const fix = (obj, kind) => {
       if (obj.state !== 'loose') return;
@@ -757,7 +761,7 @@ export class Game {
     st.trash.forEach((t) => fix(t, 'trash'));
     st.materials.forEach((m) => fix(m, 'material'));
     st.furniture.forEach((f) => fix(f, 'furniture'));
-    this.ui.hud.toast('已回到门口，手上的东西和进度都保留', 'info');
+    this.ui.hud.toast(message, 'info');
   }
 
   // ———————————————————— 选料面板 ————————————————————
@@ -841,42 +845,21 @@ export class Game {
   }
 
   // ———————————————————— 提示 ————————————————————
+  // 一直给出「下一步」：顶部一句话 + 目标头顶的箭头；目标在门另一边时箭头先指门。
+  // 教学关的文字由 _updateTutorial 写（更细），箭头共用这里。
   _updateArrows() {
     const st = this.state;
+    const step = nextStep(st, this.held, this.player, (zid) => this.zoneGeo.get(zid).anchor);
+    this.world.setArrows(step?.target ? [step.target] : [], step?.viaDoor ? 'door' : step?.bad ? 'bad' : 'go');
+    this.world.setDoorCue(!!step?.viaDoor);
+    if (this.level.tutorial) return;
+    this.ui.hud.guide(step ? `下一步：${step.text}` : null);
     const rem = st.remainingTasks();
     const key = rem.map((r) => r.kind + r.id).join('|');
-    if (rem.length === 0 || rem.length > 2 || this.level.tutorial) {
-      this.world.setArrows([]);
-      this._lastRemainingKey = key;
-      return;
-    }
-    const pts = [];
-    for (const r of rem) {
-      if (r.kind === 'trash') {
-        const t = st.trash.find((x) => x.id === r.id);
-        if (t.state === 'held') pts.push({ ...rectCenter(DROP_ZONE), y: 1.2 });
-        else pts.push({ x: t.x, z: t.z, y: 1.3 });
-      } else if (r.kind === 'deliver') {
-        const z = st.zone(r.zone);
-        const heldOk = this.held && this.held.kind === 'material' && st.material(this.held.id).styleId === z.material;
-        const loose = st.materials.find((m) => m.state === 'loose' && m.styleId === z.material);
-        if (heldOk) pts.push({ x: z.cfg.slot.x, z: z.cfg.slot.z, y: 1.1 });
-        else if (loose) pts.push({ x: loose.x, z: loose.z, y: 1.0 });
-        else pts.push({ ...rectCenter(PICK_ZONE), y: 2.2 });
-      } else if (r.kind === 'build') {
-        const g = this.zoneGeo.get(r.zone);
-        pts.push({ x: g.anchor.x, z: g.anchor.z, y: 1.6 });
-      } else if (r.kind === 'furniture') {
-        const f = st.furniture.find((x) => x.id === r.id);
-        if (f.state === 'held') pts.push({ x: f.cfg.target.x, z: f.cfg.target.z, y: 1.3 });
-        else pts.push({ x: f.x, z: f.z, y: 1.6 });
-      }
-    }
-    this.world.setArrows(pts);
-    if (key !== this._lastRemainingKey) {
-      this._lastRemainingKey = key;
+    if (rem.length > 0 && rem.length <= 2 && key !== this._lastRemainingKey) {
       this.ui.hud.toast(`最后${rem.length}项：${rem.map((r) => r.text).join('；')}`, 'info', 2600);
     }
+    this._lastRemainingKey = key;
   }
 
   _updateTutorial() {

@@ -300,6 +300,81 @@ if (scenario === 'tutorial') {
   T('unlocked after', await js(() => JSON.stringify(window.__hz.save.data.unlocked)), await js(() => window.__hz.game.result?.stars));
 }
 
+// 复现：孩子的书房刷完后墙、贴墙站着把书桌归位，人不能被推到墙外；顺带截「下一步」引导和门口
+if (scenario === 'stuck') {
+  await js(() => window.__hz.startLevel('level2'));
+  await sleep(1200);
+  await page.click('[data-start]');
+  await sleep(600);
+  const st = () =>
+    js(() => {
+      const g = window.__hz.game;
+      const a = g.world.arrows[0];
+      return `pos=${g.player.x.toFixed(2)},${g.player.z.toFixed(2)} held=${g.held?.kind || '-'} guide="${document.getElementById('guide').innerText}" arrow=${a.visible ? a.userData.tone : 'off'}`;
+    });
+  T('start', await st());
+  await shot('start');
+  const info = await js(() => {
+    const g = window.__hz.game;
+    const z = g.level.zones[0];
+    return {
+      trash: g.state.trash.filter((t) => t.zone === z.id).map((t) => ({ x: t.x, z: t.z })),
+      material: z.material, slot: z.slot, work: g.zoneGeo.get(z.id).workArea,
+      desk: g.state.furniture.find((f) => f.zone === z.id),
+    };
+  });
+  for (const [i, t] of info.trash.entries()) {
+    await go([t.x + 0.3, t.z + 0.85]);
+    await tap();
+    T('holding trash', await st());
+    if (i === 0) await shot('trash-to-door');
+    await toYard([7.1, -3.1]);
+    await tap();
+    await go([6.0, 0.9]);
+  }
+  T('after loading', await st());
+  await go([8.1, 3.1]);
+  await tap();
+  await sleep(250);
+  await page.click(`[data-style="${info.material}"]`);
+  await sleep(150);
+  await toRoom([info.slot.x + 0.6, info.slot.z + 0.2]);
+  await tap();
+  T('delivered', await st());
+  // 贴着后墙刷墙
+  const wallZ = -4.1;
+  await go([(info.work.x0 + info.work.x1) / 2, wallZ]);
+  // 按住直到刷完（无头浏览器帧率低，游戏时间比真实时间慢，不能按固定时长）
+  await page.keyboard.down('Space');
+  for (let t0 = Date.now(); Date.now() - t0 < 15000; ) {
+    if (await js(() => window.__hz.game.state.zones[0].constructionDone)) break;
+    await sleep(100);
+  }
+  await page.keyboard.up('Space');
+  await sleep(150);
+  T('painted', await st(), 'progress', await js(() => window.__hz.game.state.zones[0].progress.toFixed(2)));
+  await go([info.desk.x - 1.0, info.desk.z - 0.4]);
+  await tap();
+  T('holding desk', await st());
+  await shot('desk-held');
+  // 走到书桌目标位、贴墙站着归位（原来会被推到墙外）
+  await go([info.desk.cfg.target.x, -3.9], [info.desk.cfg.target.x, -4.16, 0.03]);
+  T('before place', await st(), await action());
+  await tap();
+  await sleep(400);
+  const after = await js(() => {
+    const g = window.__hz.game;
+    const f = g.state.furniture.find((x) => x.kind === 'desk');
+    return { x: g.player.x, z: g.player.z, placed: f.state };
+  });
+  const inside = after.x > -7 && after.x < 5 && after.z > -4.5 && after.z < 4.5;
+  T('after place', JSON.stringify(after), inside ? 'INSIDE ✓' : 'OUTSIDE ✗');
+  await shot('desk-placed');
+  // 还能正常走回门口
+  await go([4.0, 0.9]);
+  T('walk to door', await st());
+}
+
 if (scenario === 'solve') {
   const lid = process.argv[5] || 'level1';
   await js((id) => window.__hz.startLevel(id), lid);
@@ -347,7 +422,14 @@ if (scenario === 'solve') {
     T(z.id, 'build', await action());
     await hold(2000);
     await shot(lid + '-' + z.id + '-building');
-    await hold(5000);
+    // 按住直到施工完成（无头浏览器帧率低时游戏时间比真实时间慢，固定时长会偶发没做完）
+    await page.keyboard.down('Space');
+    for (let t0 = Date.now(); Date.now() - t0 < 15000; ) {
+      if (await js((id) => window.__hz.game.state.zone(id).constructionDone, z.id)) break;
+      await sleep(100);
+    }
+    await page.keyboard.up('Space');
+    await sleep(150);
     for (const f of info.furn.filter((f) => f.zone === z.id)) {
       await go(toward(f.x, f.z, 1.1));
       T(z.id, f.id, await action());

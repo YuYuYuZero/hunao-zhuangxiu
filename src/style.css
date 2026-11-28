@@ -104,6 +104,26 @@ button {
   background: #d8ebff;
   color: #1d5d99;
 }
+.wlabel.sign.door {
+  background: #d9f7df;
+  color: #1c7a3a;
+  border: 2px solid #35a853;
+}
+/* 下一步要穿过门时闪烁（transform 每帧由投影写入，动画只能动阴影和底色） */
+.wlabel.sign.door.cue {
+  animation: doorCue 0.9s ease-in-out infinite;
+}
+@keyframes doorCue {
+  0%,
+  100% {
+    background: #d9f7df;
+    box-shadow: 0 0 0 0 rgba(53, 168, 83, 0.55);
+  }
+  50% {
+    background: #a8ecb7;
+    box-shadow: 0 0 0 8px rgba(53, 168, 83, 0);
+  }
+}
 .wlabel.ftarget {
   background: rgba(240, 240, 240, 0.9);
   color: #777;

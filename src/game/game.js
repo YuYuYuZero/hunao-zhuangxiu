@@ -1,131 +1,111 @@
-// 单局会话：输入 → 交互判定 → 任务状态 → 表现与 HUD；计时、暂停嵌套与一次性结算。
+// 单局会话：输入 → 目标判定 → 任务状态 → 表现与 HUD；计时、暂停嵌套与一次性结算。
 import * as THREE from 'three';
 import {
-  ROOM, DOOR, YARD, DROP_ZONE, PICK_ZONE, TRUCK, RACK, RANGES,
-  rectContains, rectCenter, expandRect, distToRect, isWalkable,
+  DROP_ZONE, PICK_ZONE, SPAWN, PAINT, TILE, RANGES, rectContains, expandRect, distToRect, rectsOverlap,
 } from '../logic/constants.js';
-import { zoneGeometry, furnitureFootprint, FURNITURE_KINDS } from '../logic/levels.js';
-import { nextStep } from '../logic/guide.js';
-import { MATERIAL_STYLES, MATERIAL_TYPES } from '../logic/materials.js';
+import { FURNITURE_KINDS, furnitureFootprint } from '../logic/levels.js';
+import { MATERIAL_STYLES } from '../logic/materials.js';
 import { LevelState } from '../logic/state.js';
 import { PauseManager } from '../logic/pause.js';
+import { tutorialHint } from '../logic/guide.js';
 import { World } from '../render/world.js';
 import { CameraRig } from './camera.js';
-import { Player, staticColliders } from './player.js';
+import { Player, nearestFreeSpot } from './player.js';
 import { sfx } from './audio.js';
+import { icon } from '../ui/icons.js';
+import { fmtTime } from '../ui/ui.js';
 
-const WORK_YAW = 0.3;
-const WORK_PITCH = THREE.MathUtils.degToRad(54);
+const WORK_YAW = 0.18;
+const WORK_PITCH = THREE.MathUtils.degToRad(56);
 const BUILD_CANCEL_MAG = 0.5; // 摇杆超过此幅度视为有效移动，中断施工
+const QUARTER = Math.PI / 2;
+
+const sw = (style) => `<span class="dot" style="background:${MATERIAL_STYLES[style].color}"></span>`;
 
 export class Game {
-  constructor({ renderer, level, ui, labels, save }) {
+  constructor({ renderer, level, ui, save }) {
     this.renderer = renderer;
     this.level = level;
     this.ui = ui;
-    this.labels = labels;
     this.save = save;
     this.state = new LevelState(level);
+    this.L = this.state.L;
     this.pause = new PauseManager();
-    this.world = new World(level, this.state, labels);
-    this.player = new Player(level.spawn);
+    this.world = new World(level, this.state);
+    this.player = new Player(SPAWN, this.L.walkable);
     this.camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.5, 200);
-    this.camRig = new CameraRig(this.camera, this.world.workTarget, { yaw: WORK_YAW, pitch: WORK_PITCH });
+    this.camRig = new CameraRig(this.camera, this.world.center, { yaw: WORK_YAW, pitch: WORK_PITCH });
     this.camRig.onReturned = () => this.pause.remove('camera');
-    this.zoneGeo = new Map(level.zones.map((z) => [z.id, zoneGeometry(z)]));
-    this.colliders = staticColliders();
     this.held = null; // { kind: 'trash'|'material'|'furniture', id }
     this.target = null;
-    this.building = null;
-    this.panel = null;
-    this.status = 'briefing';
+    this.alt = null;
+    this.building = null; // 'paint' | 'tile'
+    this.buildTarget = null;
+    this.panel = false;
+    this.status = 'ready';
     this.settled = false;
+    this.disposed = false;
     this.timeLeft = level.timeLimit ?? null;
-    this.elapsed = 0; // 不含暂停的挑战用时
-    this.realPlay = 0; // 实际游玩时长（含暂停，供测试分析）
-    this.lastTick = null;
-    this.tutorialFlags = { viewed: false, viewPromptAt: null };
-    this.pause.add('briefing');
+    this.elapsed = 0;
+    this.realPlay = 0;
+    this.dipAnim = 0;
+    this.inspectSel = null;
+    this.workShowUntil = -1;
+    this.pause.add('start');
     this.pause.onChange((p) => this.ui.hud.setPaused(p));
-    this._lastRemainingKey = '';
+    this._rebuildColliders();
     this.world.player.position.set(this.player.x, 0, this.player.z);
     this.world.player.rotation.y = this.player.facing;
+    this._v = new THREE.Vector3();
   }
 
   // ———————————————————— 生命周期 ————————————————————
   resize(w, h) {
     this.viewW = w;
     this.viewH = h;
-    const panelW = h <= 480 ? 178 : 200;
-    this.camRig.fit(this.world.boundsPoints, w / h, {
-      x0: Math.max(-0.75, Math.min(-0.45, -1 + (2 * panelW) / w)),
-      x1: 0.97,
-      y0: -0.94,
-      y1: 1 - (2 * (h <= 480 ? 44 : 56)) / h,
+    const short = h <= 480;
+    this.camRig.fit(this.world.boundsPoints, w / h, h, {
+      x0: -0.98,
+      x1: 0.98,
+      y0: -0.97,
+      y1: 1 - (2 * (short ? 46 : 60)) / h,
     });
+    this.camRig.followTo(this.player, 0, true);
     this.world.snapWalls(this.camera.position);
   }
 
-  // 生成同机位的「当前旧屋」与「最终效果」图
-  prepareImages() {
-    const finalState = new LevelState(this.level);
-    finalState.forceCompleteAll();
-    const fw = new World(this.level, finalState, null);
-    const dummy = { x: this.level.spawn.x, z: this.level.spawn.z, facing: -Math.PI / 2, moving: false, walkPhase: 0 };
-    fw.player.position.set(dummy.x, 0, dummy.z);
-    fw.player.rotation.y = dummy.facing;
-    fw.syncAllInstant(dummy);
-    this.finalImage = this.capture(fw);
-    fw.dispose();
-    this.beforeImage = this.capture(this.world);
-  }
-
-  capture(world) {
+  // 同机位截图（用于前后对比与验收）
+  capture(world = this.world) {
     const cam = this.camera.clone();
-    this.camRig.poseTo(this.camRig.work, cam);
-    cam.updateProjectionMatrix();
     world.snapWalls(cam.position);
-    world.update(0, 0, null, this.player);
     this.renderer.render(world.scene, cam);
-    // 裁出场景区域（同一固定工作机位），让前后对比图聚焦房屋
     const src = this.renderer.domElement;
-    const v = new THREE.Vector3();
-    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
-    for (const p of world.boundsPoints) {
-      v.copy(p).project(cam);
-      x0 = Math.min(x0, v.x);
-      x1 = Math.max(x1, v.x);
-      y0 = Math.min(y0, v.y);
-      y1 = Math.max(y1, v.y);
-    }
-    const m = 0.04;
-    const sx = Math.max(0, ((x0 - m) * 0.5 + 0.5) * src.width);
-    const ex = Math.min(src.width, ((x1 + m) * 0.5 + 0.5) * src.width);
-    const sy = Math.max(0, (1 - ((y1 + m) * 0.5 + 0.5)) * src.height);
-    const ey = Math.min(src.height, (1 - ((y0 - m) * 0.5 + 0.5)) * src.height);
     const c = document.createElement('canvas');
-    c.width = 720;
-    c.height = Math.round((720 * (ey - sy)) / (ex - sx));
-    c.getContext('2d').drawImage(src, sx, sy, ex - sx, ey - sy, 0, 0, c.width, c.height);
-    world.snapWalls(this.camera.position);
+    c.width = 800;
+    c.height = Math.round((800 * src.height) / src.width);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     return c.toDataURL('image/jpeg', 0.86);
   }
 
-  begin() {
-    this.status = 'playing';
-    this.pause.remove('briefing');
+  showStart(onBack) {
     this.ui.hud.show(this);
-    this._refreshHud(true);
-    if (this.level.tutorial) {
-      this.ui.hud.guide('走到墙边旧物旁，点右下角交互键拿起（一次拿一件）');
-    } else {
-      this.ui.hud.toast('拖动场景空白处可旋转查看，松手回到工作视角', 'info', 3600);
-    }
+    this._refreshHud();
+    this.ui.blueprint.open(this, { mode: 'start', onClose: () => this.begin(), onBack });
+  }
+
+  begin() {
+    if (this.status !== 'ready') return;
+    this.beforeImage = this.capture();
+    this.status = 'playing';
+    this.pause.remove('start');
+    this._refreshHud();
   }
 
   dispose() {
+    this.disposed = true;
     sfx.stopAllLoops();
-    this.labels.clear();
+    this.ui.hud.hideInspect();
+    this.ui.hud.hideWork();
     this.world.dispose();
   }
 
@@ -137,12 +117,11 @@ export class Game {
     return this.status === 'playing' && !this.settled && this.camRig.isWork && !this.pause.paused && !this.panel;
   }
   onViewStart() {
-    if (!this.canView()) return false;
-    if (!this.camRig.beginView()) return false;
+    if (!this.canView() || !this.camRig.beginView()) return false;
     this.pause.add('camera');
     this.input.interruptWork();
     this.stopBuilding();
-    this.tutorialFlags.viewed = true;
+    this.ui.hud.hideInspect();
     this.ui.hud.setViewing(true);
     return true;
   }
@@ -153,11 +132,26 @@ export class Game {
     this.camRig.endView();
     this.ui.hud.setViewing(false);
   }
-  // 切后台、打开图纸、触摸取消：清理查看手势并恢复原工作姿态
   forceCameraHome() {
     this.input.cancelView();
     if (!this.camRig.isWork) this.camRig.snapBack();
     this.ui.hud.setViewing(false);
+  }
+
+  // 点击场景：只选中查看，不执行动作
+  onTap(clientX, clientY) {
+    if (this.status !== 'playing' || this.settled || this.pause.paused) return;
+    const ndc = new THREE.Vector2((clientX / this.viewW) * 2 - 1, -(clientY / this.viewH) * 2 + 1);
+    const hit = this.world.raycast(ndc, this.camera);
+    const info = hit ? this._inspectInfo(hit) : null;
+    if (!info) {
+      this.inspectSel = null;
+      this.ui.hud.hideInspect();
+      this.world.showFurnitureTarget(this.held?.kind === 'furniture' ? this.held.id : null);
+      return;
+    }
+    sfx.play('click');
+    this.inspectSel = { ...info, until: this.realPlay + 4 };
   }
 
   onBackground(hidden) {
@@ -173,15 +167,22 @@ export class Game {
     }
   }
 
-  openBlueprint() {
-    if (this.status !== 'playing' || this.settled || this.pause.has('blueprint') || this.pause.has('menu')) return;
+  openBlueprint(onClosed) {
+    if (this.status !== 'playing' || this.settled || this.pause.has('blueprint')) return;
     this.forceCameraHome();
     this.input.interruptWork();
     this.stopBuilding();
     this.pause.add('blueprint');
     sfx.play('panel');
-    this.ui.blueprint.open(this, () => {
-      this.pause.remove('blueprint');
+    const wasPanel = this.panel;
+    if (wasPanel) this.ui.materialPanel.el.classList.add('hidden');
+    this.ui.blueprint.open(this, {
+      mode: 'view',
+      onClose: () => {
+        this.pause.remove('blueprint');
+        if (wasPanel && this.panel) this.ui.materialPanel.el.classList.remove('hidden');
+        if (onClosed) onClosed();
+      },
     });
   }
 
@@ -192,27 +193,50 @@ export class Game {
     this.stopBuilding();
     this.pause.add('menu');
     sfx.play('panel');
-    this.ui.menu.open({
-      onResume: () => this.pause.remove('menu'),
-      onUnstuck: () => {
-        this.unstuck();
-        this.pause.remove('menu');
+    this.ui.menu.open(
+      {
+        onResume: () => this.pause.remove('menu'),
+        onUnstuck: () => {
+          this.unstuck();
+          this.pause.remove('menu');
+        },
+        onRestart: () => this.onRestart && this.onRestart(),
+        onExit: () => this.onExit && this.onExit(),
+        onBlueprint: (back) => {
+          // 从暂停进入：关闭图纸后回到暂停菜单，暂停不被解除
+          this.pause.add('blueprint');
+          this.ui.blueprint.open(this, {
+            mode: 'view',
+            onClose: () => {
+              this.pause.remove('blueprint');
+              back();
+            },
+          });
+        },
+        onSound: (m) => {
+          this.save.setMuted(m);
+          sfx.setMuted(m);
+        },
       },
-      onRestart: () => this.onRestart && this.onRestart(),
-      onExit: () => this.onExit && this.onExit(),
-    });
+      !!this.save.data.muted
+    );
   }
 
   onActDown() {
     if (!this.canWork()) return;
     sfx.unlock();
     const t = this.target; // 按下确认目标
-    if (!t) return;
-    this._doAction(t);
+    if (t) this._doAction(t);
   }
 
   onActUp() {
     if (this.building) this.stopBuilding();
+  }
+
+  onAlt() {
+    if (!this.canWork() || !this.alt) return;
+    sfx.unlock();
+    this._doAction(this.alt);
   }
 
   // ———————————————————— 主循环 ————————————————————
@@ -220,32 +244,36 @@ export class Game {
     this.camRig.update(realDt);
     const simRunning = this.status === 'playing' && !this.pause.paused;
     let simDt = simRunning ? realDt : 0;
-    if (this.status === 'ending') simDt = realDt; // 结算演出
+    if (this.status === 'ending') simDt = realDt;
     if (this.status === 'playing') this.realPlay += realDt;
 
     if (simRunning && !this.settled) {
-      // 截止时间内的输入与任务更新
       let dt = simDt;
       if (this.timeLeft !== null) dt = Math.min(dt, Math.max(0, this.timeLeft));
       this._simulate(dt);
       this.elapsed += dt;
       if (this.timeLeft !== null) this.timeLeft -= dt;
-      // 先检查全任务完成，再检查归零，结算只发生一次
+      // 先判完成，再判超时；结算只发生一次
       if (this.state.allComplete()) this.settle('complete');
       else if (this.timeLeft !== null && this.timeLeft <= 1e-6) {
         this.timeLeft = 0;
         this.settle('timeout');
       }
-      this._refreshHud(false);
+      this._refreshHud();
     }
+    if (this.camRig.isWork && this.status !== 'done') this.camRig.followTo(this.player, realDt);
 
+    this.dipAnim = Math.max(0, this.dipAnim - simDt / 0.35);
+    const rollerLoaded = this.state.roller.units > 0;
     this.player.animate(this.world.player, simDt, {
-      carrying: this.held ? (this.held.kind === 'material' ? 'shoulder' : 'big') : null,
-      building: !!this.building,
-      tool: this.building ? this.state.zone(this.building).cfg.kind === 'wall' ? 'paint' : 'tile' : null,
+      carrying: this.held ? (this.held.kind === 'material' ? 'front' : 'big') : null,
+      building: !!this.building && !!this.buildTarget,
+      tool: this.building,
+      rollerLoaded,
+      dipping: this.dipAnim,
     });
-    this.world.update(simDt, realDt, this.camera, this.player);
-    this.labels.update(this.camera, this.viewW, this.viewH);
+    this.world.update(simDt, realDt, this.camera, this.player, { roller: this.state.roller });
+    this._updateFloating();
   }
 
   render() {
@@ -253,7 +281,6 @@ export class Game {
   }
 
   _simulate(dt) {
-    // 移动（选料面板打开时角色停止工作）
     let mv = this.panel ? { x: 0, y: 0, mag: 0 } : this.input.moveVector();
     if (this._auto && !this.panel) mv = this._autoVector();
     if (this.building) {
@@ -263,50 +290,797 @@ export class Game {
     const dir = this.camRig.screenToWorld(mv.x, mv.y);
     const dl = Math.hypot(dir.x, dir.z) || 1;
     this.player.move({ x: dir.x / dl, z: dir.z / dl }, mv.mag, dt, this.colliders);
-    // 兜底：不管什么原因到了墙外/围栏外，自动送回门口，不让玩家困在外面
-    if (!isWalkable(this.player.x, this.player.z)) this.unstuck('角色卡到了墙外，已送回门口，手上的东西和进度都保留');
+    if (!this.L.walkable(this.player.x, this.player.z)) this.unstuck(true);
 
-    // 施工推进
-    if (this.building) {
-      const zid = this.building;
-      const geo = this.zoneGeo.get(zid);
-      if (!rectContains(geo.workArea, this.player.x, this.player.z, 0.15)) {
+    if (this.building) this._buildTick(dt);
+
+    for (const rid of this.state.newlyCompletedRooms()) {
+      this.world.fxRoomComplete(rid);
+      sfx.play('zone');
+    }
+    this._updateTarget();
+    if (this.level.tutorial) this.ui.hud.hint(tutorialHint(this.state, this.held, this.state.roller));
+  }
+
+  // ———————————————————— 施工 ————————————————————
+  _paintCandidates() {
+    const st = this.state;
+    const P = this.player;
+    const room = this.L.roomAt(P.x, P.z);
+    if (!room) return [];
+    const out = [];
+    for (const s of st.surfaces) {
+      if (s.room !== room.id || P.z <= s.z) continue;
+      for (const b of s.blocks) {
+        if (st.blockCorrect(s, b)) continue;
+        const d = Math.hypot(Math.max(b.x0 + 0.1 - P.x, 0, P.x - (b.x1 - 0.1)), P.z - s.z);
+        if (d > PAINT.reach) continue;
+        out.push({ s, b, d, score: this._faceScore(d, b.cx, s.z) });
+      }
+    }
+    return out.sort((a, b) => a.score - b.score);
+  }
+
+  _cellCandidates() {
+    const st = this.state;
+    const P = this.player;
+    const room = this.L.roomAt(P.x, P.z);
+    if (!room) return [];
+    const out = [];
+    for (const f of st.floors) {
+      if (f.room !== room.id) continue;
+      for (const c of f.cells) {
+        if (c.laid) continue;
+        const d = distToRect(c, P.x, P.z);
+        if (d > TILE.reach) continue;
+        out.push({ f, c, d, blocked: st.cellBlocked(f, c), score: this._faceScore(d + 0.05, c.cx, c.cz) });
+      }
+    }
+    return out.sort((a, b) => a.score - b.score);
+  }
+
+  _pickBuildTarget(kind) {
+    const st = this.state;
+    if (kind === 'paint') {
+      const c = this._paintCandidates().find((x) => st.blockPaintable(x.s, x.b));
+      return c ? { block: { sid: c.s.id, i: c.b.i }, x: c.b.cx, z: c.s.z } : null;
+    }
+    const c = this._cellCandidates().find((x) => !x.blocked);
+    return c ? { cell: { fid: c.f.id, i: c.c.i }, x: c.c.cx, z: c.c.cz } : null;
+  }
+
+  startBuilding(kind) {
+    this.building = kind;
+    this.buildTarget = this._pickBuildTarget(kind);
+    this.player.buildAnim = 0;
+    this.workShowUntil = Infinity;
+    sfx.startLoop(kind === 'paint' ? 'paint' : 'tile');
+  }
+
+  stopBuilding() {
+    if (!this.building) return;
+    this.building = null;
+    this.buildTarget = null;
+    this.workShowUntil = this.realPlay + 1.2;
+    sfx.stopLoop('paint');
+    sfx.stopLoop('tile');
+  }
+
+  _buildTick(dt) {
+    const st = this.state;
+    // 当前块完成后才换下一块；只连续执行同类施工
+    if (!this.buildTarget || !this._buildTargetValid(this.buildTarget)) this.buildTarget = this._pickBuildTarget(this.building);
+    const t = this.buildTarget;
+    if (!t) return;
+    this.player.faceTo(Math.atan2(t.x - this.player.x, t.z - this.player.z), dt);
+    if (t.block) {
+      const res = st.paintStep(t.block.sid, t.block.i, dt);
+      if (res.empty) {
+        this.ui.hud.flashGauge();
+        this.ui.hud.toast('滚筒没漆了，回漆桶蘸漆', 'bad');
+        sfx.play('error');
         this.stopBuilding();
-      } else {
-        const face = geo.faceAngle ?? Math.atan2(geo.anchor.x - this.player.x, geo.anchor.z - this.player.z);
-        this.player.faceTo(face, dt);
-        const res = this.state.addProgress(zid, dt);
-        const z = this.state.zone(zid);
-        for (const idx of res.completedBlocks) {
-          this.world.fxBlockDone(zid, idx);
-          sfx.play(z.cfg.kind === 'wall' ? 'block' : 'tile');
-        }
-        if (res.constructionDone) {
-          this.world.fxConstructionDone(zid);
-          sfx.play('zone');
-          const f = this.state.furnitureOf(zid)[0];
-          const verb = MATERIAL_TYPES[MATERIAL_STYLES[z.material].type].verb;
-          this.ui.hud.toast(`${z.name}${verb}完成！${f ? `${f.name}位已开放` : ''}`, 'good');
+        return;
+      }
+      if (res.completed) {
+        this.world.fxBlockDone(t.block.sid, t.block.i, res.correct);
+        sfx.play(res.correct ? 'block' : 'error');
+        this.buildTarget = null;
+        if (st.roller.units === 0) {
+          this.ui.hud.flashGauge();
           this.stopBuilding();
         }
       }
+    } else {
+      const res = st.layStep(t.cell.fid, t.cell.i, dt);
+      if (res.noStock) {
+        this.ui.hud.toast('地砖用完了，再取一箱放到这个房间', 'bad');
+        sfx.play('error');
+        this.stopBuilding();
+        return;
+      }
+      if (res.completed) {
+        this.world.fxCellDone(t.cell.fid, t.cell.i);
+        sfx.play('tile');
+        if (res.emptied) {
+          const g = this.world.views.material.get(res.emptied);
+          if (g) this.world.fxEmptyPack(g.position.x, g.position.z);
+        }
+        this.buildTarget = null;
+      }
     }
-
-    // 区域完成
-    for (const zid of this.state.updateZones()) {
-      this.world.fxZoneComplete(zid);
-      sfx.play('zone');
-      const z = this.state.zone(zid);
-      this.ui.hud.toast(`✨ ${z.id} ${z.name} 完工！`, 'good', 2000);
-    }
-
-    // 目标选择（唯一高亮）
-    this._updateTarget();
-    this._updateArrows();
-    if (this.level.tutorial) this._updateTutorial();
   }
 
-  // 调试自动寻路（仅供自动化测试；沿路径点直线行走，转换为摇杆输入）
+  _buildTargetValid(t) {
+    const st = this.state;
+    if (t.block) {
+      const s = st.surface(t.block.sid);
+      const b = s.blocks[t.block.i];
+      if (!st.blockPaintable(s, b)) return false;
+      return this._paintCandidates().some((c) => c.s === s && c.b === b);
+    }
+    const f = st.floor(t.cell.fid);
+    const c = f.cells[t.cell.i];
+    return !c.laid && !st.cellBlocked(f, c) && distToRect(c, this.player.x, this.player.z) <= TILE.reach;
+  }
+
+  // ———————————————————— 目标判定 ————————————————————
+  _faceScore(d, tx, tz) {
+    const ax = tx - this.player.x;
+    const az = tz - this.player.z;
+    const len = Math.hypot(ax, az) || 1;
+    const cos = (Math.sin(this.player.facing) * ax + Math.cos(this.player.facing) * az) / len;
+    return d * (1 + 0.5 * (1 - cos));
+  }
+
+  _furnitureDist(f) {
+    return distToRect(furnitureFootprint(f.kind, f.x, f.z, f.rot), this.player.x, this.player.z);
+  }
+
+  _pickables() {
+    const st = this.state;
+    const P = this.player;
+    const out = [];
+    for (const t of st.trash) {
+      if (t.state !== 'loose') continue;
+      const d = Math.hypot(t.x - P.x, t.z - P.z);
+      if (d < RANGES.pick + 0.15) out.push({ type: 'pickTrash', id: t.id, score: this._faceScore(d, t.x, t.z), x: t.x, z: t.z });
+    }
+    for (const m of st.materials) {
+      if (m.state !== 'loose' && m.state !== 'pallet') continue;
+      const d = Math.hypot(m.x - P.x, m.z - P.z);
+      if (d < RANGES.pick + 0.15) out.push({ type: 'pickMaterial', id: m.id, score: this._faceScore(d, m.x, m.z) + 0.1, x: m.x, z: m.z });
+    }
+    for (const f of st.furniture) {
+      if (f.state === 'held') continue;
+      const d = this._furnitureDist(f);
+      if (d < RANGES.furniture) out.push({ type: 'pickFurniture', id: f.id, score: this._faceScore(d + 0.3, f.x, f.z), x: f.x, z: f.z });
+    }
+    return out.sort((a, b) => a.score - b.score);
+  }
+
+  _dipCandidate() {
+    const st = this.state;
+    const P = this.player;
+    let best = null;
+    for (const m of st.materials) {
+      if (m.type !== 'paint' || (m.state !== 'loose' && m.state !== 'pallet') || m.units <= 0) continue;
+      const d = Math.hypot(m.x - P.x, m.z - P.z);
+      if (d > RANGES.bucket) continue;
+      if (st.dipAmount(m.id) <= 0) continue;
+      if (!best || d < best.d) best = { type: 'dip', id: m.id, d, x: m.x, z: m.z };
+    }
+    return best;
+  }
+
+  _palletNear() {
+    const P = this.player;
+    const room = this.L.roomAt(P.x, P.z);
+    let best = null;
+    for (const p of this.state.pallets) {
+      const d = distToRect(p.rect, P.x, P.z);
+      if (d > RANGES.pallet - 0.6) continue;
+      if (room && room.id !== p.room) continue;
+      if (!best || d < best.d) best = { p, d };
+    }
+    return best?.p || null;
+  }
+
+  _computeTargets() {
+    const st = this.state;
+    const P = this.player;
+    const inDrop = rectContains(DROP_ZONE, P.x, P.z, 0.35);
+    const inPick = rectContains(PICK_ZONE, P.x, P.z, 0.35);
+    if (this.held) {
+      const k = this.held.kind;
+      const drop = { type: 'drop', icon: 'down', label: '放下' };
+      if (k === 'trash') {
+        if (inDrop) return { main: { type: 'loadTrash', icon: 'truck', label: '装车', ring: { x: 6.0, z: -2.9, r: 0.9 } }, alt: drop };
+        return { main: drop, alt: null };
+      }
+      if (k === 'material') {
+        if (inPick) return { main: { type: 'returnMat', icon: 'back', label: '退回', object: this.world.rack }, alt: drop };
+        const p = this._palletNear();
+        if (p && st.palletFreeSlot(p.room) >= 0) return { main: { type: 'toPallet', room: p.room, icon: 'place', label: '放托盘', ring: { x: p.x, z: p.z, r: 0.85 } }, alt: drop };
+        return { main: drop, alt: null };
+      }
+      const f = st.furniture.find((x) => x.id === this.held.id);
+      const fp = furnitureFootprint(f.kind, f.cfg.target.x, f.cfg.target.z, f.cfg.target.rot);
+      const room = this.L.roomAt(P.x, P.z);
+      if (room?.id === f.room && distToRect(fp, P.x, P.z) < RANGES.target && this._targetFree(f)) {
+        return { main: { type: 'place', id: f.id, icon: 'place', label: '归位' }, alt: drop };
+      }
+      return { main: drop, alt: null };
+    }
+
+    // 空手
+    const picks = this._pickables();
+    const isPlaced = (p) => p.type === 'pickFurniture' && st.furniture.find((f) => f.id === p.id).state === 'placed';
+    // 已归位的家具只能用次要按钮搬开，主按钮不会意外撤销归位
+    const pick = picks.find((p) => !isPlaced(p)) || null;
+    const pickAct = pick ? { ...pick, icon: 'hand', label: '拿起', object: this._objectOf(pick) } : null;
+    const placedPick = picks.find(isPlaced);
+    const placedAct = placedPick ? { ...placedPick, icon: 'hand', label: '搬开', object: this._objectOf(placedPick) } : null;
+    const paints = this._paintCandidates();
+    const roller = st.roller;
+    const paintOk = paints.find((c) => st.blockPaintable(c.s, c.b));
+    const cells = this._cellCandidates();
+    const cellOk = cells.find((c) => !c.blocked);
+    const dip = this._dipCandidate();
+    let main = null;
+    // 施工优先：面前有可刷的墙块且滚筒有漆 / 有可铺的地格且房间有砖
+    const paintT = paintOk && roller.units > 0 ? { type: 'paint', icon: 'roller', label: '刷墙', mode: 'hold', block: { sid: paintOk.s.id, i: paintOk.b.i }, score: paintOk.score } : null;
+    const tileStock = cellOk ? st.roomStock(cellOk.f.room, cellOk.f.tile) : 0;
+    const layT = cellOk && tileStock > 0 ? { type: 'lay', icon: 'trowel', label: '铺地', mode: 'hold', cell: { fid: cellOk.f.id, i: cellOk.c.i }, score: cellOk.score } : null;
+    if (paintT && layT) main = paintT.score <= layT.score ? paintT : layT;
+    else main = paintT || layT;
+    if (!main && dip) main = { ...dip, icon: 'dip', label: '蘸漆', object: this.world.views.material.get(dip.id) };
+    if (!main && pickAct) main = pickAct;
+    if (!main && inPick) main = { type: 'rack', icon: 'rack', label: '选料', object: this.world.rack };
+    if (!main) {
+      // 不满足条件：按钮状态表达，不执行
+      if (paints.length && paints.some((c) => !st.blockCorrect(c.s, c.b))) {
+        const c = paints[0];
+        main = { type: 'hintPaint', icon: 'roller', label: roller.units > 0 ? '已刷同色' : '没漆', mode: 'bad', block: { sid: c.s.id, i: c.b.i }, bad: true };
+      } else if (cells.length) {
+        const c = cells[0];
+        main = c.blocked
+          ? { type: 'hintBlocked', icon: 'trowel', label: '先挪开', mode: 'bad', cell: { fid: c.f.id, i: c.c.i }, bad: true, text: `先把${c.blocked}挪开` }
+          : { type: 'hintStock', icon: 'trowel', label: '缺砖', mode: 'bad', cell: { fid: c.f.id, i: c.c.i }, bad: true };
+      }
+    }
+    let alt = null;
+    if (main && !main.type.startsWith('pick') && pickAct) alt = { ...pickAct, label: '拿起' };
+    else if (main && main.type.startsWith('pick') && dip) alt = { ...dip, icon: 'dip', label: '蘸漆' };
+    else if (placedAct && (!main || main.type !== 'pickFurniture')) alt = placedAct;
+    return { main, alt };
+  }
+
+  _targetFree(f) {
+    const fp = furnitureFootprint(f.kind, f.cfg.target.x, f.cfg.target.z, f.cfg.target.rot);
+    return this.state.furniture.every((o) => o.id === f.id || o.state === 'held' || !rectsOverlap(expandRect(fp, -0.05), furnitureFootprint(o.kind, o.x, o.z, o.rot)));
+  }
+
+  _objectOf(a) {
+    if (a.type === 'pickTrash') return this.world.views.trash.get(a.id);
+    if (a.type === 'pickMaterial') return this.world.views.material.get(a.id);
+    if (a.type === 'pickFurniture') return this.world.views.furniture.get(a.id);
+    return null;
+  }
+
+  _updateTarget() {
+    const { main, alt } = this._computeTargets();
+    const prev = this.target;
+    let t = main;
+    // 目标切换迟滞：同类且仍有效时保留
+    if (prev && t && prev.type === t.type && prev.type.startsWith('pick') && prev.id !== t.id) {
+      const still = this._pickables().find((p) => p.type === prev.type && p.id === prev.id);
+      if (still && still.score <= (t.score ?? 0) + 0.25) t = { ...t, ...still, object: this._objectOf(still) };
+    }
+    this.target = t;
+    this.alt = alt;
+    const hud = this.ui.hud;
+    if (this.building) hud.setAction({ icon: this.building === 'paint' ? 'roller' : 'trowel', label: this.building === 'paint' ? '刷墙中' : '铺地中', mode: 'holding' });
+    else if (t) hud.setAction({ icon: t.icon, label: t.label, mode: t.mode || (t.bad ? 'bad' : 'tap') });
+    else hud.setAction({ icon: '', label: '', mode: 'idle' });
+    hud.setAlt(alt && !this.building ? { icon: alt.icon, label: alt.label } : null);
+    // 只高亮当前目标
+    const vt = this.building && this.buildTarget ? this.buildTarget : t;
+    if (vt && (vt.block || vt.cell)) this.world.setTarget({ block: vt.block, cell: vt.cell, bad: vt.bad });
+    else if (vt && vt.object) this.world.setTarget({ object: vt.object });
+    else if (vt && vt.ring) this.world.setTarget({ ring: vt.ring });
+    else this.world.setTarget(null);
+    // 家具落点：仅在搬运或查看该家具时显示
+    const showF = this.held?.kind === 'furniture' ? this.held.id : this.inspectSel?.kind === 'furniture' ? this.inspectSel.id : null;
+    this.world.showFurnitureTarget(showF);
+    // 滚筒余量只在有漆或与刷墙相关时显示
+    const paintCtx = this.building === 'paint' || ['paint', 'hintPaint', 'dip'].includes(t?.type) || alt?.type === 'dip';
+    hud.setRoller(this.state.roller, this.state.roller.units > 0 || paintCtx);
+  }
+
+  _doAction(t) {
+    const st = this.state;
+    const P = this.player;
+    switch (t.type) {
+      case 'pickTrash':
+        if (st.pickTrash(t.id)) {
+          this.held = { kind: 'trash', id: t.id };
+          sfx.play('pick');
+          this.world.fxPick(t.x, t.z);
+        }
+        break;
+      case 'pickMaterial':
+        if (st.pickMaterial(t.id)) {
+          this.held = { kind: 'material', id: t.id };
+          sfx.play('pick');
+        }
+        break;
+      case 'pickFurniture':
+        if (st.pickFurniture(t.id)) {
+          this.held = { kind: 'furniture', id: t.id };
+          this._rebuildColliders();
+          sfx.play('pick');
+          this.world.fxPick(t.x, t.z);
+        }
+        break;
+      case 'rack':
+        this.openPanel();
+        break;
+      case 'returnMat': {
+        const id = this.held.id;
+        if (st.returnMaterial(id)) {
+          this.world.removeMaterialView(id);
+          this.held = null;
+          sfx.play('drop');
+        }
+        break;
+      }
+      case 'dip': {
+        const m = st.material(t.id);
+        if (st.dip(t.id) > 0) {
+          this.dipAnim = 1;
+          this.player.faceTo(Math.atan2(m.x - P.x, m.z - P.z), 1);
+          this.world.fxDip(m.styleId, m.x, m.z);
+          sfx.play('tray');
+          if (m.state === 'empty') this.world.fxEmptyPack(m.x, m.z);
+        }
+        break;
+      }
+      case 'paint':
+        this.startBuilding('paint');
+        break;
+      case 'lay':
+        this.startBuilding('tile');
+        break;
+      case 'hintPaint':
+        this.ui.hud.flashGauge();
+        this.ui.hud.toast(st.roller.units > 0 ? '这块已是同一种颜色' : '先到漆桶旁蘸漆', 'bad');
+        sfx.play('error');
+        break;
+      case 'hintStock':
+        this.ui.hud.toast('这个房间没有对应的地砖', 'bad');
+        sfx.play('error');
+        break;
+      case 'hintBlocked':
+        this.ui.hud.toast(t.text, 'bad');
+        sfx.play('error');
+        break;
+      case 'loadTrash': {
+        const tr = st.trash.find((x) => x.id === this.held.id);
+        st.loadTrash(tr.id);
+        this.held = null;
+        const view = this.world.views.trash.get(tr.id);
+        view.visible = true;
+        this.world.fly(view, new THREE.Vector3(8.2, 1.1, -2.85), {
+          dur: 0.28, arc: 0.9, scaleTo: 0.6,
+          done: () => {
+            view.visible = false;
+            view.scale.setScalar(1);
+            this.world.fxTruckLoad(tr);
+          },
+        });
+        sfx.play('truck');
+        break;
+      }
+      case 'toPallet': {
+        const id = this.held.id;
+        if (st.putOnPallet(id, t.room)) {
+          this.held = null;
+          this.world.fxPalletDrop(t.room);
+          sfx.play('tray');
+        }
+        break;
+      }
+      case 'place': {
+        const f = st.furniture.find((x) => x.id === t.id);
+        if (!st.placeFurniture(f.id)) break;
+        this.held = null;
+        const g = this.world.views.furniture.get(f.id);
+        this.world.fly(g, new THREE.Vector3(f.x, 0, f.z), { dur: 0.28, arc: 0.3, rotTo: f.rot, done: () => this.world.fxFurniturePlaced(f.id) });
+        sfx.play('snap');
+        this._rebuildColliders();
+        P.ejectFrom(this.colliders);
+        break;
+      }
+      case 'drop':
+        this.dropHeld();
+        break;
+    }
+  }
+
+  _rebuildColliders() {
+    this.colliders = [
+      ...this.L.colliders,
+      ...this.state.furniture.filter((f) => f.state !== 'held').map((f) => furnitureFootprint(f.kind, f.x, f.z, f.rot)),
+    ];
+  }
+
+  // ———————————————————— 放下与脱困 ————————————————————
+  _dropValid(kind, id, x, z, rot) {
+    const st = this.state;
+    const L = this.L;
+    const yardRect = L.yardRect;
+    const inside = (r, pad) => (rectContains(L.house, r.x0, r.z0, -pad) && rectContains(L.house, r.x1, r.z1, -pad)) || (rectContains(yardRect, r.x0, r.z0, -pad) && rectContains(yardRect, r.x1, r.z1, -pad));
+    let rect;
+    if (kind === 'furniture') {
+      const f = st.furniture.find((o) => o.id === id);
+      rect = furnitureFootprint(f.kind, x, z, rot);
+      if (!inside(rect, 0.02)) return false;
+      if (L.colliders.some((c) => rectsOverlap(expandRect(rect, 0.02), c))) return false;
+      for (const o of st.furniture) {
+        if (o.id === id || o.state === 'held') continue;
+        if (rectsOverlap(expandRect(rect, 0.05), furnitureFootprint(o.kind, o.x, o.z, o.rot))) return false;
+        // 不压住其他家具的落点
+        if (rectsOverlap(rect, furnitureFootprint(o.kind, o.cfg.target.x, o.cfg.target.z, o.cfg.target.rot))) return false;
+      }
+      if (distToRect(rect, this.player.x, this.player.z) < this.player.r + 0.05) return false;
+      for (const zr of [DROP_ZONE, PICK_ZONE]) if (rectsOverlap(rect, expandRect(zr, 0.3))) return false;
+    } else {
+      const rad = kind === 'material' ? 0.3 : 0.42;
+      rect = { x0: x - rad, x1: x + rad, z0: z - rad, z1: z + rad };
+      if (!inside(rect, 0)) return false;
+      if (L.colliders.some((c) => rectsOverlap(rect, c))) return false;
+      for (const o of st.furniture) if (o.state !== 'held' && rectsOverlap(rect, furnitureFootprint(o.kind, o.x, o.z, o.rot))) return false;
+      for (const t of st.trash) if (t.state === 'loose' && t.id !== id && Math.hypot(t.x - x, t.z - z) < rad + 0.45) return false;
+      for (const m of st.materials) if (m.state === 'loose' && m.id !== id && Math.hypot(m.x - x, m.z - z) < rad + 0.35) return false;
+      if (kind === 'material' && rectContains(DROP_ZONE, x, z, 0.2)) return false;
+    }
+    for (const r of L.noDrop) if (rectsOverlap(rect, r)) return false;
+    return true;
+  }
+
+  findDropSpot(kind, id) {
+    const P = this.player;
+    const fx = Math.sin(P.facing);
+    const fz = Math.cos(P.facing);
+    let rot = 0;
+    let fwd = 0.7;
+    if (kind === 'furniture') {
+      const f = this.state.furniture.find((o) => o.id === id);
+      rot = Math.round(P.facing / QUARTER) * QUARTER;
+      const k = FURNITURE_KINDS[f.kind];
+      fwd = 0.42 + k.d / 2;
+    }
+    const base = { x: P.x + fx * fwd, z: P.z + fz * fwd };
+    if (this._dropValid(kind, id, base.x, base.z, rot)) return { ...base, rot };
+    for (let r = 0.25; r <= 2.6; r += 0.25) {
+      let best = null;
+      let bestD = Infinity;
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2;
+        const x = base.x + Math.cos(a) * r;
+        const z = base.z + Math.sin(a) * r;
+        for (const rr of kind === 'furniture' ? [rot, rot + QUARTER] : [0]) {
+          if (!this._dropValid(kind, id, x, z, rr)) continue;
+          const d = Math.hypot(x - P.x, z - P.z);
+          if (d < bestD) {
+            bestD = d;
+            best = { x, z, rot: rr };
+          }
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  dropHeld() {
+    if (!this.held) return;
+    const { kind, id } = this.held;
+    const spot = this.findDropSpot(kind, id);
+    if (!spot) {
+      this.ui.hud.toast('这里放不下', 'bad');
+      sfx.play('error');
+      return;
+    }
+    const st = this.state;
+    if (kind === 'trash') st.dropTrash(id, spot.x, spot.z, this.player.facing);
+    else if (kind === 'material') st.dropMaterial(id, spot.x, spot.z, this.player.facing);
+    else {
+      st.dropFurniture(id, spot.x, spot.z, spot.rot);
+      this._rebuildColliders();
+    }
+    this.held = null;
+    const view = kind === 'trash' ? this.world.views.trash.get(id) : kind === 'material' ? this.world.views.material.get(id) : this.world.views.furniture.get(id);
+    if (view) this.world.fly(view, new THREE.Vector3(spot.x, 0, spot.z), { dur: 0.2, arc: 0.2, rotTo: kind === 'furniture' ? spot.rot : this.player.facing });
+    sfx.play('drop');
+    if (kind === 'furniture') this.player.ejectFrom(this.colliders);
+  }
+
+  // 免费脱困：回到门口附近，物品与进度保留
+  unstuck(silent = false) {
+    this.stopBuilding();
+    const spot = nearestFreeSpot(SPAWN.x, SPAWN.z, this.player.r, this.colliders, this.L.walkable);
+    if (spot) {
+      this.player.x = spot.x;
+      this.player.z = spot.z;
+    }
+    this.camRig.followTo(this.player, 0, true);
+    if (!silent) this.ui.hud.toast('已回到门口，手上的东西和进度都保留', 'info');
+  }
+
+  // ———————————————————— 选料面板 ————————————————————
+  openPanel() {
+    this.panel = true;
+    this.input.interruptWork();
+    this.stopBuilding();
+    sfx.play('panel');
+    this.ui.materialPanel.open({
+      onPick: (styleId) => this._panelPick(styleId),
+      onCancel: () => this.closePanel(),
+      onBlueprint: () => this.openBlueprint(),
+    });
+    this._renderPanel();
+  }
+  _renderPanel() {
+    const options = this.state.rackOptions();
+    this.ui.materialPanel.render({ options, full: options.some((o) => o.reason === 'cap') });
+  }
+  _panelPick(styleId) {
+    // 时间耗尽、已结算或图纸打开时不生成材料
+    if (!this.panel || this.settled || this.status !== 'playing' || this.pause.paused || this.held) return;
+    const m = this.state.takeMaterial(styleId);
+    if (!m) {
+      sfx.play('error');
+      this._renderPanel();
+      return;
+    }
+    this.held = { kind: 'material', id: m.id };
+    sfx.play('pick');
+    this.closePanel();
+  }
+  closePanel() {
+    if (!this.panel) return;
+    this.panel = false;
+    this.ui.materialPanel.close();
+  }
+
+  // ———————————————————— 浮动卡片 ————————————————————
+  _screenOf(x, y, z) {
+    this._v.set(x, y, z).project(this.camera);
+    return { x: (this._v.x * 0.5 + 0.5) * this.viewW, y: (-this._v.y * 0.5 + 0.5) * this.viewH };
+  }
+
+  _inspectInfo(hit) {
+    const st = this.state;
+    const k = hit.kind;
+    if (k === 'block') {
+      const s = st.surface(hit.sid);
+      return { kind: 'surface', id: s.id, anchor: { x: (s.x0 + s.x1) / 2, y: 2.2, z: s.z } };
+    }
+    if (k === 'cell' || k === 'room') {
+      const f = k === 'cell' ? st.floor(hit.fid) : st.floors.find((fl) => rectContains(fl.rect, hit.point.x, hit.point.z));
+      if (!f) return null;
+      return { kind: 'floor', id: f.id, anchor: { x: hit.point.x, y: 0.2, z: hit.point.z } };
+    }
+    if (k === 'trash') {
+      const t = st.trash.find((x) => x.id === hit.id);
+      return t.state === 'loose' ? { kind: 'trash', id: t.id, anchor: { x: t.x, y: 0.8, z: t.z } } : null;
+    }
+    if (k === 'furniture') {
+      const f = st.furniture.find((x) => x.id === hit.id);
+      return { kind: 'furniture', id: f.id, anchor: { x: f.x, y: 1.0, z: f.z } };
+    }
+    if (k === 'material') {
+      const m = st.material(hit.id);
+      return m ? { kind: 'material', id: m.id, anchor: { x: m.x, y: 0.7, z: m.z } } : null;
+    }
+    if (k === 'pallet') {
+      const p = st.pallet(hit.room);
+      return { kind: 'pallet', id: p.room, anchor: { x: p.x, y: 0.6, z: p.z } };
+    }
+    if (k === 'truck') return { kind: 'truck', anchor: { x: 6.0, y: 1.2, z: -2.9 } };
+    if (k === 'rack') return { kind: 'rack', anchor: { x: 8.5, y: 2.0, z: 2.6 } };
+    return null;
+  }
+
+  _inspectHtml(sel) {
+    const st = this.state;
+    switch (sel.kind) {
+      case 'surface': {
+        const s = st.surface(sel.id);
+        const done = s.blocks.filter((b) => st.blockCorrect(s, b)).length;
+        const wrong = s.blocks.filter((b) => b.color && !st.blockCorrect(s, b)).length;
+        return `${icon('roller')}${sw(s.paint)}<b>${done}/${s.blocks.length}</b>${wrong ? `<span class="bad">${icon('cross')}${wrong}</span>` : ''}`;
+      }
+      case 'floor': {
+        const f = st.floor(sel.id);
+        const done = f.cells.filter((c) => c.laid).length;
+        return `${icon('trowel')}${sw(f.tile)}<b>${done}/${f.cells.length}</b><span class="sep"></span>${icon('tilebox')}<b>${st.roomStock(f.room, f.tile)}</b>`;
+      }
+      case 'trash':
+        return `${icon('trash')}<span>${st.trash.find((x) => x.id === sel.id).name}</span>${icon('next')}${icon('truck')}`;
+      case 'furniture': {
+        const f = st.furniture.find((x) => x.id === sel.id);
+        return `${icon('sofa')}<span>${f.name}</span>${f.state === 'placed' ? icon('check', 'ok') : `${icon('next')}${icon('place')}`}`;
+      }
+      case 'material': {
+        const m = st.material(sel.id);
+        if (!m || m.state === 'empty' || m.state === 'returned') return null;
+        const cap = m.type === 'paint' ? PAINT.bucketUnits : TILE.boxUnits;
+        return `${icon(m.type === 'paint' ? 'bucket' : 'tilebox')}${sw(m.styleId)}<span>${MATERIAL_STYLES[m.styleId].name}</span><b>${m.units}/${cap}</b>`;
+      }
+      case 'pallet': {
+        const items = st.materials.filter((m) => m.state === 'pallet' && m.room === sel.id);
+        if (!items.length) return `${icon('tilebox')}<span>空托盘</span>`;
+        return items.map((m) => `${icon(m.type === 'paint' ? 'bucket' : 'tilebox')}${sw(m.styleId)}<b>${m.units}</b>`).join('<span class="sep"></span>');
+      }
+      case 'truck': {
+        const n = st.trash.filter((t) => t.state === 'loaded').length;
+        return `${icon('truck')}<b>${n}/${st.trash.length}</b>`;
+      }
+      case 'rack':
+        return `${icon('rack')}<span>空手靠近选料</span>`;
+    }
+    return null;
+  }
+
+  _workHtml() {
+    const st = this.state;
+    const t = this.buildTarget || this._lastBuild;
+    if (!t) return null;
+    if (t.block) {
+      const s = st.surface(t.block.sid);
+      const done = s.blocks.filter((b) => st.blockCorrect(s, b)).length;
+      return `${icon('roller')}${sw(s.paint)}<b>${done}/${s.blocks.length}</b>`;
+    }
+    const f = st.floor(t.cell.fid);
+    const done = f.cells.filter((c) => c.laid).length;
+    return `${icon('trowel')}<b>${done}/${f.cells.length}</b><span class="sep"></span>${icon('tilebox')}<b>${st.roomStock(f.room, f.tile)}</b>`;
+  }
+
+  _updateFloating() {
+    const hud = this.ui.hud;
+    if (this.status !== 'playing' || this.pause.paused) {
+      hud.hideInspect();
+      hud.hideWork();
+      return;
+    }
+    const avoid = hud.avoidRects();
+    const ps = this._screenOf(this.player.x, 1.6, this.player.z);
+    avoid.push({ x0: ps.x - 26, x1: ps.x + 26, y0: ps.y - 10, y1: ps.y + 70 });
+    // 本墙/本房地板进度：施工中及结束后片刻显示
+    if (this.buildTarget) this._lastBuild = this.buildTarget;
+    // 查看卡打开时不叠加施工进度
+    const inspecting = this.inspectSel && this.realPlay < this.inspectSel.until;
+    const showWork = !inspecting && (this.building || this.realPlay < this.workShowUntil);
+    const wh = showWork ? this._workHtml() : null;
+    if (wh) hud.work(wh, ps.x, ps.y - 6, avoid.slice(0, -1));
+    else hud.hideWork();
+    // 查看卡
+    const sel = this.inspectSel;
+    if (sel && this.realPlay < sel.until) {
+      const html = this._inspectHtml(sel);
+      if (html) {
+        const a = this._screenOf(sel.anchor.x, sel.anchor.y, sel.anchor.z);
+        hud.inspect(html, a.x, a.y, avoid);
+        return;
+      }
+    }
+    if (sel) this.inspectSel = null;
+    hud.hideInspect();
+  }
+
+  _refreshHud() {
+    const hud = this.ui.hud;
+    if (this.timeLeft !== null) {
+      const t = Math.max(0, this.timeLeft);
+      hud.setTimer(fmtTime(t), t <= 20);
+      const s = Math.ceil(t);
+      if (t <= 10 && t > 0 && this._lastTickSec !== s && !this.settled && this.status === 'playing') {
+        this._lastTickSec = s;
+        sfx.play('tick');
+      }
+    } else hud.setTimer(fmtTime(this.elapsed), false);
+    hud.setProgress(this.state.progress().ratio);
+  }
+
+  // 调试自动寻路（仅供自动化测试）：网格 A* 规划路径，再以摇杆输入沿路行走，走真实移动与碰撞
+  freeAt(x, z, pad = 0.04) {
+    return this.L.walkable(x, z) && this.colliders.every((c) => distToRect(c, x, z) >= this.player.r + pad);
+  }
+  nearestFree(x, z, pad = 0.08) {
+    if (this.freeAt(x, z, pad)) return { x, z };
+    for (let r = 0.1; r < 3; r += 0.1) {
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const px = x + Math.cos(a) * r;
+        const pz = z + Math.sin(a) * r;
+        if (this.freeAt(px, pz, pad)) return { x: px, z: pz };
+      }
+    }
+    return null;
+  }
+  planPath(tx, tz) {
+    const step = 0.2;
+    const x0 = this.L.house.x0 - 0.2;
+    const z0 = this.L.house.z0 - 0.2;
+    const nx = Math.ceil((10.8 - x0) / step);
+    const nz = Math.ceil((4.2 - z0) / step);
+    const idx = (i, j) => j * nx + i;
+    const free = new Uint8Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) free[idx(i, j)] = this.freeAt(x0 + i * step, z0 + j * step, 0.06) ? 1 : 0;
+    // 吸附到离目标最近的可走网格点（网格点本身必须是空地）
+    const snap = (x, z) => {
+      const ci = Math.round((x - x0) / step);
+      const cj = Math.round((z - z0) / step);
+      let best = null;
+      let bd = Infinity;
+      for (let dj = -8; dj <= 8; dj++)
+        for (let di = -8; di <= 8; di++) {
+          const i = ci + di;
+          const j = cj + dj;
+          if (i < 0 || j < 0 || i >= nx || j >= nz || !free[idx(i, j)]) continue;
+          const d = Math.hypot(x0 + i * step - x, z0 + j * step - z);
+          if (d < bd) {
+            bd = d;
+            best = [i, j];
+          }
+        }
+      return best;
+    };
+    const s = snap(this.player.x, this.player.z);
+    const g = snap(tx, tz);
+    if (!s || !g) return null;
+    const dist = new Float32Array(nx * nz).fill(Infinity);
+    const prev = new Int32Array(nx * nz).fill(-1);
+    const open = [[0, idx(s[0], s[1])]];
+    dist[idx(s[0], s[1])] = 0;
+    const goal = idx(g[0], g[1]);
+    const dirs = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+    while (open.length) {
+      open.sort((a, b) => a[0] - b[0]);
+      const [, cur] = open.shift();
+      if (cur === goal) break;
+      const ci = cur % nx;
+      const cj = Math.floor(cur / nx);
+      for (const [di, dj, c] of dirs) {
+        const ni = ci + di;
+        const nj = cj + dj;
+        if (ni < 0 || nj < 0 || ni >= nx || nj >= nz) continue;
+        const n = idx(ni, nj);
+        if (!free[n] || (di && dj && (!free[idx(ci + di, cj)] || !free[idx(ci, cj + dj)]))) continue;
+        const nd = dist[cur] + c;
+        if (nd < dist[n]) {
+          dist[n] = nd;
+          prev[n] = cur;
+          open.push([nd + Math.hypot(ni - g[0], nj - g[1]), n]);
+        }
+      }
+    }
+    if (dist[goal] === Infinity) return null;
+    const pts = [];
+    for (let c = goal; c !== -1; c = prev[c]) pts.unshift({ x: x0 + (c % nx) * step, z: z0 + Math.floor(c / nx) * step });
+    // 抽稀
+    const out = pts.filter((_, i) => i % 3 === 0 || i === pts.length - 1).map((p) => ({ ...p, tol: 0.22 }));
+    out[out.length - 1].tol = 0.12;
+    return out;
+  }
+  autoWalkTo(x, z) {
+    const path = this.planPath(x, z);
+    if (path) this.autoWalk(path);
+    return !!path;
+  }
   autoWalk(points) {
     this._auto = points.map((p) => ({ ...p }));
   }
@@ -321,588 +1095,7 @@ export class Game {
       return { x: 0, y: 0, mag: 0 };
     }
     const yaw = this.camRig.work.yaw;
-    const jx = (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / d;
-    const jy = (-dx * Math.sin(yaw) - dz * Math.cos(yaw)) / d;
-    const mag = Math.min(1, 0.35 + d);
-    return { x: jx, y: jy, mag };
-  }
-
-  // ———————————————————— 交互判定 ————————————————————
-  _faceScore(d, tx, tz) {
-    const ax = tx - this.player.x;
-    const az = tz - this.player.z;
-    const len = Math.hypot(ax, az) || 1;
-    const cos = (Math.sin(this.player.facing) * ax + Math.cos(this.player.facing) * az) / len;
-    return d * (1 + 0.45 * (1 - cos));
-  }
-
-  _furnitureDist(f) {
-    const k = FURNITURE_KINDS[f.kind];
-    const dx = this.player.x - f.x;
-    const dz = this.player.z - f.z;
-    const c = Math.cos(-f.rot);
-    const s = Math.sin(-f.rot);
-    const lx = dx * c + dz * s;
-    const lz = -dx * s + dz * c;
-    const ex = Math.max(Math.abs(lx) - k.w / 2, 0);
-    const ez = Math.max(Math.abs(lz) - k.d / 2, 0);
-    return Math.hypot(ex, ez);
-  }
-
-  _candidates() {
-    const P = this.player;
-    const st = this.state;
-    const out = [];
-    const inDrop = rectContains(DROP_ZONE, P.x, P.z, 0.35);
-    const inPick = rectContains(PICK_ZONE, P.x, P.z, 0.35);
-    if (!this.held) {
-      for (const t of st.trash) {
-        if (t.state !== 'loose') continue;
-        const d = Math.hypot(t.x - P.x, t.z - P.z);
-        if (d < RANGES.pick + 0.2) out.push({ type: 'pickTrash', id: t.id, score: this._faceScore(d, t.x, t.z), pos: { x: t.x, z: t.z } });
-      }
-      for (const m of st.materials) {
-        if (m.state !== 'loose') continue;
-        const d = Math.hypot(m.x - P.x, m.z - P.z);
-        if (d < RANGES.pick) out.push({ type: 'pickMaterial', id: m.id, score: this._faceScore(d, m.x, m.z), pos: { x: m.x, z: m.z } });
-      }
-      for (const f of st.furniture) {
-        if (f.state !== 'loose') continue;
-        const d = this._furnitureDist(f);
-        if (d < 0.9) out.push({ type: 'pickFurniture', id: f.id, score: this._faceScore(d + 0.25, f.x, f.z), pos: { x: f.x, z: f.z } });
-      }
-      if (inPick) out.push({ type: 'rack', score: 0.3, pos: rectCenter(PICK_ZONE) });
-      for (const z of st.zones) {
-        if (z.constructionDone) continue;
-        const geo = this.zoneGeo.get(z.id);
-        if (rectContains(geo.workArea, P.x, P.z)) {
-          const ok = st.canConstruct(z.id).ok;
-          out.push({ type: 'build', id: z.id, score: ok ? 0.45 : 3.0, pos: geo.anchor });
-        }
-      }
-      if (inDrop) out.push({ type: 'hint', id: 'emptyTruck', score: 2.5, text: '空手无需装车', short: '车尾装车区', pos: rectCenter(DROP_ZONE) });
-    } else if (this.held.kind === 'trash') {
-      if (inDrop) out.push({ type: 'loadTrash', id: this.held.id, score: 0, pos: rectCenter(DROP_ZONE) });
-      else if (inPick) out.push({ type: 'hint', id: 'rackNoTrash', score: 0.1, bad: true, text: '材料架不收垃圾，请到车尾黄色区域装车', short: '材料架不收垃圾', pos: rectCenter(PICK_ZONE) });
-      else out.push({ type: 'drop', score: 9 });
-    } else if (this.held.kind === 'material') {
-      const m = st.material(this.held.id);
-      if (inPick) out.push({ type: 'rackReturn', id: m.id, score: 0, pos: rectCenter(PICK_ZONE) });
-      for (const z of st.zones) {
-        const s = z.cfg.slot;
-        const d = Math.hypot(s.x - P.x, s.z - P.z);
-        if (d < RANGES.slot) {
-          const chk = st.deliverCheck(m.id, z.id);
-          if (chk.ok) out.push({ type: 'deliver', id: z.id, score: d * 0.5, pos: s });
-          else out.push({ type: 'wrongDeliver', id: z.id, score: d * 0.5 + 0.2, bad: true, text: chk.text, short: chk.reason === 'already' ? '已收到材料' : '不符合图纸', pos: s });
-        }
-      }
-      if (inDrop) out.push({ type: 'hint', id: 'truckNoMat', score: 0.2, bad: true, text: '垃圾车不收材料，材料请送到屋内材料托盘', short: '垃圾车不收材料', pos: rectCenter(DROP_ZONE) });
-      out.push({ type: 'drop', score: 9 });
-    } else if (this.held.kind === 'furniture') {
-      const f = st.furniture.find((x) => x.id === this.held.id);
-      for (const g of st.furniture) {
-        if (g.state === 'placed') continue;
-        const fp = furnitureFootprint(g.kind, g.cfg.target.x, g.cfg.target.z, g.cfg.target.rot);
-        const d = distToRect(fp, P.x, P.z);
-        if (d > 1.0) continue;
-        const c = rectCenter(fp);
-        if (g.id === f.id) {
-          if (st.targetOpen(f.id)) out.push({ type: 'place', id: f.id, score: d * 0.5, pos: c, radius: 1.1 });
-          else {
-            const z = st.zone(f.zone);
-            const verb = MATERIAL_TYPES[MATERIAL_STYLES[z.material].type].verb;
-            out.push({ type: 'hint', id: 'locked_' + f.id, score: d * 0.5 + 0.1, bad: true, text: `${z.name}${verb}完成后，${f.name}才能归位`, short: '施工后才能归位', pos: c, radius: 1.1 });
-          }
-        } else if (g.id !== f.id) {
-          out.push({ type: 'hint', id: 'other_' + g.id, score: d * 0.5 + 0.6, bad: true, text: `这里是${g.name}的位置`, short: `这是${g.name}位`, pos: c, radius: 1.1 });
-        }
-      }
-      out.push({ type: 'drop', score: 9 });
-    }
-    return out;
-  }
-
-  _updateTarget() {
-    const cands = this._candidates();
-    cands.sort((a, b) => a.score - b.score);
-    let best = cands[0] || null;
-    const prev = this.target;
-    // 目标切换采用适度迟滞
-    if (prev && best && !(prev.type === best.type && prev.id === best.id)) {
-      const still = cands.find((c) => c.type === prev.type && c.id === prev.id);
-      if (still && still.score <= best.score + 0.3) best = still;
-    }
-    this.target = best;
-    this._applyHighlight(best);
-    this._updateActionLabel(best);
-  }
-
-  _applyHighlight(t) {
-    if (!t || t.type === 'drop') {
-      this.world.setHighlight(null);
-      this.labels.set('focus', { visible: false });
-      return;
-    }
-    let object = null;
-    let radius = 0.75;
-    if (t.type === 'pickTrash') object = this.world.views.trash.get(t.id);
-    else if (t.type === 'pickMaterial') {
-      object = this.world.views.material.get(t.id);
-      radius = 0.5;
-    } else if (t.type === 'pickFurniture') {
-      object = this.world.views.furniture.get(t.id);
-      radius = 1.2;
-    } else if (t.type === 'rack' || t.type === 'rackReturn') {
-      object = this.world.rack;
-      radius = 1.1;
-    } else if (t.type === 'loadTrash') {
-      object = this.world.truck;
-      radius = 1.0;
-    } else if (t.type === 'deliver' || t.type === 'wrongDeliver') {
-      object = this.world.zoneViews.get(t.id).slot;
-      radius = 0.7;
-    } else if (t.type === 'build') {
-      radius = 1.2;
-    } else if (t.radius) radius = t.radius;
-    this.world.setHighlight({ object, pos: t.pos, radius, bad: !!t.bad });
-  }
-
-  _actionInfo(t) {
-    if (!t) return { label: '', mode: 'idle' };
-    const st = this.state;
-    switch (t.type) {
-      case 'pickTrash':
-        return { label: `拿起\n${st.trash.find((x) => x.id === t.id).name}`, mode: 'tap' };
-      case 'pickMaterial':
-        return { label: `拿起\n${MATERIAL_STYLES[st.material(t.id).styleId].name}`, mode: 'tap' };
-      case 'pickFurniture':
-        return { label: `搬起\n${st.furniture.find((x) => x.id === t.id).name}`, mode: 'tap' };
-      case 'rack':
-        return st.allDelivered() ? { label: '材料\n已送齐', mode: 'bad' } : { label: '选料', mode: 'tap' };
-      case 'build': {
-        const z = st.zone(t.id);
-        const chk = st.canConstruct(t.id);
-        const verb = MATERIAL_TYPES[MATERIAL_STYLES[z.material].type].verb;
-        if (chk.ok) return { label: `按住\n${verb}`, mode: 'hold' };
-        return { label: chk.reason === 'material' ? '缺材料' : chk.reason === 'both' ? '先清运\n再送料' : '先清运', mode: 'bad' };
-      }
-      case 'loadTrash':
-        return { label: '装车', mode: 'tap' };
-      case 'drop':
-        return { label: '放下', mode: 'tap' };
-      case 'rackReturn':
-        return { label: '退回\n更换', mode: 'tap' };
-      case 'deliver':
-        return { label: '交付\n材料', mode: 'tap' };
-      case 'wrongDeliver':
-        return { label: t.short, mode: 'bad' };
-      case 'place':
-        return { label: '归位', mode: 'tap' };
-      case 'hint':
-        return { label: t.short, mode: 'bad' };
-      default:
-        return { label: '', mode: 'idle' };
-    }
-  }
-
-  _updateActionLabel(t) {
-    const info = this.building ? { label: '施工中…', mode: 'holding' } : this._actionInfo(t);
-    this.ui.hud.setAction(info.label, info.mode);
-  }
-
-  _doAction(t) {
-    const st = this.state;
-    const P = this.player;
-    switch (t.type) {
-      case 'pickTrash': {
-        const tr = st.trash.find((x) => x.id === t.id);
-        tr.state = 'held';
-        this.held = { kind: 'trash', id: tr.id };
-        sfx.play('pick');
-        this.world.fxPick(tr);
-        break;
-      }
-      case 'pickMaterial': {
-        const m = st.material(t.id);
-        m.state = 'held';
-        this.held = { kind: 'material', id: m.id };
-        sfx.play('pick');
-        break;
-      }
-      case 'pickFurniture': {
-        const f = st.furniture.find((x) => x.id === t.id);
-        f.state = 'held';
-        this.held = { kind: 'furniture', id: f.id };
-        sfx.play('pick');
-        this.world.fxPick(f);
-        break;
-      }
-      case 'rack':
-        if (st.allDelivered()) {
-          this.ui.hud.toast('所有区域的材料都已送齐', 'info');
-          sfx.play('hint');
-        } else this.openPanel('pick');
-        break;
-      case 'rackReturn':
-        this.openPanel('exchange');
-        break;
-      case 'build': {
-        const chk = st.canConstruct(t.id);
-        if (!chk.ok) {
-          this.ui.hud.toast(chk.text, 'bad');
-          sfx.play('error');
-        } else this.startBuilding(t.id);
-        break;
-      }
-      case 'loadTrash': {
-        const tr = st.trash.find((x) => x.id === t.id);
-        st.loadTrash(tr.id);
-        this.held = null;
-        const view = this.world.views.trash.get(tr.id);
-        view.visible = true;
-        const to = new THREE.Vector3(TRUCK.x0 + 1.2, 1.1, (TRUCK.z0 + TRUCK.z1) / 2);
-        this.world.fly(view, to, {
-          dur: 0.28, arc: 0.9, scaleTo: 0.6,
-          done: () => {
-            view.visible = false;
-            view.scale.setScalar(1);
-            this.world.fxTruckLoad(tr);
-          },
-        });
-        sfx.play('truck');
-        const z = st.zone(tr.zone);
-        const left = st.trashOf(tr.zone).filter((x) => x.state !== 'loaded').length;
-        this.ui.hud.toast(left ? `${tr.name}已装车（${z.name}还剩${left}组）` : `${z.name}旧物清运完成`, 'good', 1400);
-        break;
-      }
-      case 'drop':
-        this.dropHeld();
-        break;
-      case 'deliver': {
-        const m = st.material(this.held.id);
-        const res = st.deliver(m.id, t.id);
-        if (!res.ok) break;
-        this.held = null;
-        const v = this.world.zoneViews.get(t.id);
-        const g = this.world.views.material.get(m.id);
-        this.world.fly(g, new THREE.Vector3(v.slot.position.x, 0.08, v.slot.position.z), {
-          dur: 0.22, arc: 0.4, rotTo: 0, scaleTo: 1,
-          done: () => this.world.fxMaterialToSlot(t.id),
-        });
-        sfx.play('tray');
-        const z = st.zone(t.id);
-        const chk = st.canConstruct(t.id);
-        this.ui.hud.toast(chk.ok ? `材料已到：${z.name}，空手按住交互键施工` : `材料已到：${z.name}（${chk.text}）`, 'good', 1800);
-        break;
-      }
-      case 'wrongDeliver':
-      case 'hint':
-        this.ui.hud.toast(t.text, t.bad ? 'bad' : 'info');
-        sfx.play(t.bad ? 'error' : 'hint');
-        break;
-      case 'place': {
-        const f = st.furniture.find((x) => x.id === t.id);
-        if (!st.placeFurniture(f.id)) break;
-        this.held = null;
-        const g = this.world.views.furniture.get(f.id);
-        this.world.fly(g, new THREE.Vector3(f.x, 0, f.z), {
-          dur: 0.3, arc: 0.35, rotTo: f.rot,
-          done: () => {
-            this.world.fxFurniturePlaced(f.id);
-            // 落位轻弹
-            this.world.tween(0.25, (k) => g.scale.set(1 + Math.sin(k * Math.PI) * 0.06, 1 - Math.sin(k * Math.PI) * 0.08, 1 + Math.sin(k * Math.PI) * 0.06), () => g.scale.set(1, 1, 1));
-          },
-        });
-        sfx.play('snap');
-        this.colliders.push(furnitureFootprint(f.kind, f.x, f.z, f.rot));
-        // 家具落在人身上时把人挪到旁边的空地（不能按最小穿透推：贴墙家具会把人推到墙外）
-        P.ejectFrom(this.colliders);
-        break;
-      }
-    }
-  }
-
-  // ———————————————————— 施工 ————————————————————
-  startBuilding(zid) {
-    this.building = zid;
-    this.world.setBuilding(zid);
-    const z = this.state.zone(zid);
-    sfx.startLoop(z.cfg.kind === 'wall' ? 'paint' : 'tile');
-    this.player.buildAnim = 0;
-    // 按下立即有局部变化
-    this.state.addProgress(zid, 0.03);
-  }
-
-  stopBuilding() {
-    if (!this.building) return;
-    this.building = null;
-    this.world.setBuilding(null);
-    sfx.stopLoop('paint');
-    sfx.stopLoop('tile');
-  }
-
-  // ———————————————————— 放下与脱困 ————————————————————
-  _noDropRects() {
-    if (this._noDrop) return this._noDrop;
-    const r = [];
-    for (const z of this.level.zones) {
-      r.push(this.zoneGeo.get(z.id).buildArea);
-      r.push(expandRect({ x0: z.slot.x, x1: z.slot.x, z0: z.slot.z, z1: z.slot.z }, 0.6));
-    }
-    for (const f of this.level.furniture) r.push(expandRect(furnitureFootprint(f.kind, f.target.x, f.target.z, f.target.rot), 0.2));
-    r.push(expandRect(DROP_ZONE, 0.2), expandRect(PICK_ZONE, 0.2), expandRect(TRUCK, 0.4), expandRect(RACK, 0.4));
-    r.push({ x0: ROOM.x1 - 0.9, x1: ROOM.x1 + 1.0, z0: DOOR.z0 - 0.2, z1: DOOR.z1 + 0.2 });
-    this._noDrop = r;
-    return r;
-  }
-
-  _itemRadius(kind, id) {
-    if (kind === 'material') return 0.32;
-    if (kind === 'trash') return 0.45;
-    const f = this.state.furniture.find((x) => x.id === id);
-    const k = FURNITURE_KINDS[f.kind];
-    return Math.max(k.w, k.d) * 0.5;
-  }
-
-  _dropValid(x, z, rad, selfId) {
-    const inRoom = rectContains(ROOM, x, z, -rad - 0.05);
-    const inYard = rectContains({ x0: ROOM.x1 + 0.3, x1: YARD.x1, z0: YARD.z0, z1: YARD.z1 }, x, z, -rad - 0.05);
-    if (!inRoom && !inYard) return false;
-    for (const r of this._noDropRects()) if (distToRect(r, x, z) < rad * 0.55) return false;
-    for (const c of this.colliders) if (distToRect(c, x, z) < rad * 0.8) return false;
-    const st = this.state;
-    for (const t of st.trash) if (t.state === 'loose' && t.id !== selfId && Math.hypot(t.x - x, t.z - z) < rad + 0.4) return false;
-    for (const m of st.materials) if (m.state === 'loose' && m.id !== selfId && Math.hypot(m.x - x, m.z - z) < rad + 0.3) return false;
-    for (const f of st.furniture) {
-      if (f.state !== 'loose' || f.id === selfId) continue;
-      const k = FURNITURE_KINDS[f.kind];
-      if (Math.hypot(f.x - x, f.z - z) < rad + Math.max(k.w, k.d) * 0.45) return false;
-    }
-    return true;
-  }
-
-  findDropSpot(kind, id) {
-    const P = this.player;
-    const rad = this._itemRadius(kind, id);
-    const fx = Math.sin(P.facing);
-    const fz = Math.cos(P.facing);
-    // 放在身前：家具按自身进深计算，放下后可立即重新拿起
-    const fwd = kind === 'furniture' ? 0.42 + FURNITURE_KINDS[this.state.furniture.find((x) => x.id === id).kind].d / 2 : 0.4 + rad * 0.6;
-    const base = { x: P.x + fx * fwd, z: P.z + fz * fwd };
-    if (this._dropValid(base.x, base.z, rad, id)) return base;
-    let best = null;
-    let bestD = Infinity;
-    for (let r = 0.35; r <= 3.2; r += 0.35) {
-      for (let i = 0; i < 20; i++) {
-        const a = (i / 20) * Math.PI * 2;
-        const x = base.x + Math.cos(a) * r;
-        const z = base.z + Math.sin(a) * r;
-        if (!this._dropValid(x, z, rad, id)) continue;
-        const d = Math.hypot(x - base.x, z - base.z) + Math.hypot(x - P.x, z - P.z) * 0.3;
-        if (d < bestD) {
-          bestD = d;
-          best = { x, z };
-        }
-      }
-      if (best) return best;
-    }
-    return null;
-  }
-
-  dropHeld() {
-    if (!this.held) return;
-    const { kind, id } = this.held;
-    const spot = this.findDropSpot(kind, id);
-    if (!spot) {
-      this.ui.hud.toast('这里放不下，换个空地', 'bad');
-      sfx.play('error');
-      return;
-    }
-    const st = this.state;
-    const obj = kind === 'trash' ? st.trash.find((x) => x.id === id) : kind === 'material' ? st.material(id) : st.furniture.find((x) => x.id === id);
-    obj.state = 'loose';
-    obj.x = spot.x;
-    obj.z = spot.z;
-    obj.rot = this.player.facing;
-    this.held = null;
-    const view = kind === 'trash' ? this.world.views.trash.get(id) : kind === 'material' ? this.world.views.material.get(id) : this.world.views.furniture.get(id);
-    if (view) this.world.fly(view, new THREE.Vector3(spot.x, 0, spot.z), { dur: 0.2, arc: 0.25, rotTo: obj.rot, scaleTo: 1 });
-    sfx.play('drop');
-    if (kind === 'trash') this.ui.hud.toast('临时放下不算清运，装车才算', 'info', 1400);
-  }
-
-  // 免费脱困：保持物品类型和任务状态，不复制物品
-  unstuck(message = '已回到门口，手上的东西和进度都保留') {
-    this.stopBuilding();
-    this.player.x = this.level.spawn.x;
-    this.player.z = this.level.spawn.z;
-    this.player.facing = -Math.PI / 2;
-    this.player.ejectFrom(this.colliders);
-    const st = this.state;
-    const fix = (obj, kind) => {
-      if (obj.state !== 'loose') return;
-      const rad = this._itemRadius(kind, obj.id);
-      const inRoom = rectContains(ROOM, obj.x, obj.z, -0.1);
-      const inYard = rectContains(YARD, obj.x, obj.z, -0.1);
-      if (inRoom || inYard) return;
-      for (let r = 0.5; r < 6; r += 0.5) {
-        for (let i = 0; i < 16; i++) {
-          const x = this.level.spawn.x - 1.5 + Math.cos((i / 16) * Math.PI * 2) * r;
-          const z = this.level.spawn.z + Math.sin((i / 16) * Math.PI * 2) * r;
-          if (this._dropValid(x, z, rad, obj.id)) {
-            obj.x = x;
-            obj.z = z;
-            return;
-          }
-        }
-      }
-    };
-    st.trash.forEach((t) => fix(t, 'trash'));
-    st.materials.forEach((m) => fix(m, 'material'));
-    st.furniture.forEach((f) => fix(f, 'furniture'));
-    this.ui.hud.toast(message, 'info');
-  }
-
-  // ———————————————————— 选料面板 ————————————————————
-  openPanel(mode) {
-    this.panel = { mode };
-    this.input.interruptWork();
-    this.stopBuilding();
-    sfx.play('panel');
-    const refresh = () => {
-      if (!this.panel) return;
-      const heldId = this.held && this.held.kind === 'material' ? this.held.id : null;
-      this.ui.materialPanel.render({
-        mode: this.panel.mode,
-        options: this.state.rackOptions(mode === 'exchange' ? heldId : null),
-        heldStyle: heldId ? this.state.material(heldId).styleId : null,
-        state: this.state,
-      });
-    };
-    this.ui.materialPanel.open({
-      onPick: (styleId) => this._panelPick(styleId),
-      onReturn: () => this._panelReturn(),
-      onCancel: () => this.closePanel(),
-      onBlueprint: () => {
-        this.openBlueprintFromPanel(refresh);
-      },
-    });
-    refresh();
-  }
-
-  openBlueprintFromPanel(refresh) {
-    if (this.pause.has('blueprint')) return;
-    this.pause.add('blueprint');
-    sfx.play('panel');
-    this.ui.blueprint.open(this, () => {
-      this.pause.remove('blueprint');
-      refresh();
-    });
-  }
-
-  _panelAccepting() {
-    // 时间耗尽或已结算时不生成材料
-    return this.panel && !this.settled && this.status === 'playing' && !this.pause.has('blueprint');
-  }
-
-  _panelPick(styleId) {
-    if (!this._panelAccepting()) return;
-    const st = this.state;
-    let m = null;
-    if (this.panel.mode === 'exchange' && this.held && this.held.kind === 'material') {
-      m = st.exchangeMaterial(this.held.id, styleId);
-      if (m) this.world.removeMaterialView(this.held.id);
-    } else if (!this.held) {
-      m = st.takeMaterial(styleId);
-    }
-    if (!m) {
-      sfx.play('error');
-      return;
-    }
-    this.held = { kind: 'material', id: m.id };
-    sfx.play('pick');
-    this.closePanel();
-    const s = MATERIAL_STYLES[styleId];
-    this.ui.hud.toast(`拿到「${s.name}」，搬回屋内对应材料托盘`, 'info', 1600);
-  }
-
-  _panelReturn() {
-    if (!this._panelAccepting()) return;
-    if (!this.held || this.held.kind !== 'material') return;
-    this.state.returnMaterial(this.held.id);
-    this.world.removeMaterialView(this.held.id);
-    this.held = null;
-    sfx.play('drop');
-    this.closePanel();
-    this.ui.hud.toast('已退回材料架', 'info', 1200);
-  }
-
-  closePanel() {
-    if (!this.panel) return;
-    this.panel = null;
-    this.ui.materialPanel.close();
-  }
-
-  // ———————————————————— 提示 ————————————————————
-  // 一直给出「下一步」：顶部一句话 + 目标头顶的箭头；目标在门另一边时箭头先指门。
-  // 教学关的文字由 _updateTutorial 写（更细），箭头共用这里。
-  _updateArrows() {
-    const st = this.state;
-    const step = nextStep(st, this.held, this.player, (zid) => this.zoneGeo.get(zid).anchor);
-    this.world.setArrows(step?.target ? [step.target] : [], step?.viaDoor ? 'door' : step?.bad ? 'bad' : 'go');
-    this.world.setDoorCue(!!step?.viaDoor);
-    if (this.level.tutorial) return;
-    this.ui.hud.guide(step ? `下一步：${step.text}` : null);
-    const rem = st.remainingTasks();
-    const key = rem.map((r) => r.kind + r.id).join('|');
-    if (rem.length > 0 && rem.length <= 2 && key !== this._lastRemainingKey) {
-      this.ui.hud.toast(`最后${rem.length}项：${rem.map((r) => r.text).join('；')}`, 'info', 2600);
-    }
-    this._lastRemainingKey = key;
-  }
-
-  _updateTutorial() {
-    const st = this.state;
-    const z = st.zones[0];
-    const style = MATERIAL_STYLES[z.material];
-    const flags = this.tutorialFlags;
-    let text;
-    const trashLeft = st.trashOf(z.id).filter((t) => t.state !== 'loaded').length;
-    if (this.held?.kind === 'trash') text = '拿着旧物出门，走到回收车车尾的黄色区域，点交互键装车';
-    else if (this.held?.kind === 'material') {
-      text = st.material(this.held.id).styleId === z.material
-        ? `把「${style.name}」搬回屋内，走到墙边的木托盘旁，点交互键交付`
-        : '这不是图纸上的材料，回材料架点交互键可以免费更换';
-    } else if (this.held?.kind === 'furniture') {
-      text = z.constructionDone ? '把矮柜搬到黄色虚线位置，点交互键自动归位' : '刷完墙才能归位，可以先找空地放下';
-    } else if (trashLeft > 0 && trashLeft < st.trashOf(z.id).length && !flags.viewed) {
-      text = '小技巧：在场景空白处按住拖动可旋转查看，松手自动回到工作视角';
-      if (flags.viewPromptAt === null) flags.viewPromptAt = this.elapsed;
-      if (this.elapsed - flags.viewPromptAt > 7) flags.viewed = true;
-    } else if (trashLeft > 0) text = `还有${trashLeft}组旧物：走到墙边旧物旁，点交互键拿起`;
-    else if (!z.boundMaterialId) text = `出门到蓝色地垫的材料架，按图纸选「${style.name}」（太阳图标·横条纹）`;
-    else if (!z.constructionDone) text = '空手站在墙前，按住交互键刷墙；松手会保留进度';
-    else if (st.furnitureOf(z.id).some((f) => f.state !== 'placed')) text = '墙刷好了！把矮柜搬到墙前的黄色虚线位置归位';
-    else text = '完工！';
-    this.ui.hud.guide(text);
-  }
-
-  _refreshHud(force) {
-    const hud = this.ui.hud;
-    if (this.timeLeft !== null) {
-      const t = Math.max(0, this.timeLeft);
-      const s = Math.ceil(t);
-      hud.setTimer(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, t <= 20);
-      if (t <= 10 && t > 0 && this._lastTickSec !== s && !this.settled) {
-        this._lastTickSec = s;
-        sfx.play('tick');
-      }
-    } else {
-      const s = Math.floor(this.elapsed);
-      hud.setTimer(`用时 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, false);
-    }
-    hud.setGoals(this.state, force);
+    return { x: (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / d, y: (-dx * Math.sin(yaw) - dz * Math.cos(yaw)) / d, mag: Math.min(1, 0.35 + d) };
   }
 
   // ———————————————————— 结算 ————————————————————
@@ -913,34 +1106,35 @@ export class Game {
     this.closePanel();
     this.input.interruptWork();
     this.forceCameraHome();
-    this.world.setHighlight(null);
-    this.world.setArrows([]);
-    this.ui.hud.setAction('', 'idle');
-    this.ui.hud.guide(null);
+    this.world.setTarget(null);
+    this.world.showFurnitureTarget(null);
+    this.ui.hud.setAction({ icon: '', label: '', mode: 'idle' });
+    this.ui.hud.setAlt(null);
+    this.ui.hud.setRoller(this.state.roller, false);
+    this.ui.hud.hint(null);
+    this.ui.hud.hideInspect();
+    this.ui.hud.hideWork();
     const st = this.state;
-    const score = st.score();
-    const stars = st.stars();
-    const complete = st.allComplete();
-    const time = complete ? this.elapsed : null;
-    const rec = this.save.record(this.level.id, { stars, score: score.total, time, complete, tutorial: !!this.level.tutorial });
-    this.result = {
-      reason, score, stars, complete, time, elapsed: this.elapsed, realPlay: this.realPlay,
-      remaining: st.remainingTasks(), hint: st.hint(), rec,
-    };
+    const complete = reason === 'complete';
+    const progress = st.progress().ratio;
+    const rec = this.save.record(this.level.id, { complete, time: complete ? this.elapsed : null, progress });
+    this.result = { reason, complete, progress, elapsed: this.elapsed, realPlay: this.realPlay, hint: st.hint(), rec };
     this.status = 'ending';
     if (complete) {
       sfx.play('complete');
       this.world.fxAllComplete();
-      this.ui.hud.banner('整屋焕新！', 'good');
+      this.ui.hud.banner('完工！', 'good');
     } else {
       sfx.play('timeup');
-      this.ui.hud.banner('时间到！', 'bad');
+      this.ui.hud.banner('时间到', 'bad');
     }
     setTimeout(() => {
+      if (this.disposed) return; // 重玩/退出后不再触发旧回调
+      this.result.after = this.capture();
       this.result.before = this.beforeImage;
-      this.result.after = this.capture(this.world);
       this.status = 'done';
       if (this.onSettled) this.onSettled(this.result);
-    }, complete ? 1900 : 1300);
+    }, complete ? 1500 : 1100);
   }
 }
+

@@ -31,6 +31,8 @@ export class Input {
       onViewStart: () => false,
       onViewDrag: () => {},
       onViewEnd: () => {},
+      onTap: () => {},
+      onAlt: () => {},
       onKey: () => {},
     };
     this._bind();
@@ -101,12 +103,16 @@ export class Input {
 
   _canvasDown(e) {
     e.preventDefault();
-    // 有工作触摸进行中，额外手指不启动查看；回位期间不受理新手势
-    if (this.cam || this.workActive() || !this.handlers.canView()) {
+    if (this.cam) {
       this.ignored.add(e.pointerId);
       return;
     }
-    this.cam = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, active: false };
+    // 记录候选：拖动超过阈值才进入查看；未移动松手视为点击查看
+    // 有工作触摸进行中或回位期间，不启动旋转查看
+    this.cam = {
+      id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY,
+      active: false, dead: false, canView: !this.workActive() && this.handlers.canView(),
+    };
   }
 
   _move(e) {
@@ -126,11 +132,11 @@ export class Input {
     }
     if (this.cam && e.pointerId === this.cam.id) {
       const c = this.cam;
+      if (c.dead) return;
       if (!c.active) {
         if (Math.hypot(e.clientX - c.sx, e.clientY - c.sy) < VIEW_THRESHOLD) return;
-        if (this.workActive() || !this.handlers.onViewStart()) {
-          this.ignored.add(c.id);
-          this.cam = null;
+        if (!c.canView || this.workActive() || !this.handlers.onViewStart()) {
+          c.dead = true;
           return;
         }
         c.active = true;
@@ -143,7 +149,7 @@ export class Input {
     }
   }
 
-  _up(e) {
+  _up(e, cancel) {
     if (this.ignored.has(e.pointerId)) {
       this.ignored.delete(e.pointerId);
       return;
@@ -155,9 +161,10 @@ export class Input {
       this.handlers.onActUp();
     }
     if (this.cam && e.pointerId === this.cam.id) {
-      const wasActive = this.cam.active;
+      const c = this.cam;
       this.cam = null;
-      if (wasActive) this.handlers.onViewEnd();
+      if (c.active) this.handlers.onViewEnd();
+      else if (!c.dead && !cancel) this.handlers.onTap(e.clientX, e.clientY);
     }
   }
 
@@ -177,6 +184,10 @@ export class Input {
     if (ACT_KEYS.has(e.code) || MOVE_KEYS[e.code] || e.code === 'Tab') e.preventDefault();
     if (e.repeat) return;
     if (this.handlers.onKey(e.code)) return;
+    if (e.code === 'KeyQ' || e.code === 'KeyK') {
+      if (this.handlers.canWork()) this.handlers.onAlt();
+      return;
+    }
     this.keys.add(e.code);
     if (MOVE_KEYS[e.code] && !this.handlers.canWork()) this.stale.add(e.code);
     if (ACT_KEYS.has(e.code)) {
@@ -247,6 +258,14 @@ export class Input {
       this.ignored.add(this.cam.id);
       this.cam = null;
     }
+  }
+
+  // 结算或切换关卡时释放所有触点，不把旧输入带入新局
+  reset() {
+    this.interruptWork();
+    this.cancelView();
+    this.keys.clear();
+    this.stale.clear();
   }
 
   cancelAll() {

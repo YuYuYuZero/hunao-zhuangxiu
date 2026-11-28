@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { FURNITURE_KINDS } from '../logic/levels.js';
 import { MATERIAL_STYLES } from '../logic/materials.js';
-import { packageLabelTexture, frameArtTexture, textTexture, rng, drawPattern } from './textures.js';
+import { packageLabelTexture, frameArtTexture, rng, drawPattern } from './textures.js';
+import { FIXTURE_KINDS } from '../logic/levels.js';
 
 export function M(color, opts = {}) {
   return new THREE.MeshStandardMaterial({
@@ -95,7 +96,7 @@ export function makePlayer() {
   // 工具（自动切换）
   const roller = new THREE.Group();
   roller.add(cyl(0.025, 0.025, 0.7, M('#7a5a3a'), 0, -0.35, 0, 8));
-  const rc = cyl(0.07, 0.07, 0.34, M('#ffffff'), 0, -0.72, 0, 12);
+  const rc = cyl(0.075, 0.075, 0.36, M('#f2f2f2', { r: 0.9 }), 0, -0.72, 0, 12);
   rc.rotation.z = Math.PI / 2;
   roller.add(rc);
   roller.visible = false;
@@ -118,7 +119,7 @@ export function makePlayer() {
   blob.position.y = 0.015;
   root.add(blob);
 
-  root.userData = { body, legL, legR, armL, armR, head, roller, mallet };
+  root.userData = { body, legL, legR, armL, armR, head, roller, mallet, rollerHead: rc };
   return root;
 }
 
@@ -264,6 +265,21 @@ export function makeFurniture(kind, { covered = false } = {}) {
       g.add(box(0.12, 0.03, 0.02, M('#5b4030'), w / 2 - 0.3, h - 0.2, d / 2 - 0.03));
       break;
     }
+    case 'table': {
+      const top = M('#d9a26b');
+      const leg = M('#7a5638');
+      g.add(box(w, 0.06, d, top, 0, h - 0.03, 0));
+      for (const x of [-w / 2 + 0.08, w / 2 - 0.08]) for (const z of [-d / 2 + 0.08, d / 2 - 0.08]) g.add(box(0.07, h - 0.06, 0.07, leg, x, (h - 0.06) / 2, z));
+      for (const z of [-d / 2 - 0.28, d / 2 + 0.28]) {
+        const ch = new THREE.Group();
+        ch.add(box(0.42, 0.05, 0.4, M('#e8c48f'), 0, 0.45, 0));
+        ch.add(box(0.42, 0.4, 0.05, M('#e8c48f'), 0, 0.68, z < 0 ? -0.18 : 0.18));
+        for (const x of [-0.17, 0.17]) for (const zz of [-0.16, 0.16]) ch.add(box(0.04, 0.45, 0.04, leg, x, 0.225, zz));
+        ch.position.set(0, 0, z);
+        g.add(ch);
+      }
+      break;
+    }
     case 'shelf': {
       const wood = M('#d6a874');
       g.add(box(0.05, h, d, wood, -w / 2 + 0.025, h / 2, 0));
@@ -371,14 +387,11 @@ export function makeTruck(len = 4.0, wid = 2.3) {
   body.add(box(len - bedLen - 0.05, 1.1, wid, M('#4fb374'), cabX, 1.28, 0));
   body.add(box(len - bedLen - 0.3, 0.45, wid + 0.02, M('#a9d8f0', { r: 0.2, m: 0.1 }), cabX - 0.05, 1.5, 0, false));
   body.add(box(0.12, 0.2, wid - 0.4, M('#ffe08a', { extra: { emissive: '#ffcc44', emissiveIntensity: 0.4 } }), len - 0.02, 0.85, 0, false));
-  // 侧标
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.42), new THREE.MeshBasicMaterial({ map: textTexture('♻ 回收车', { w: 512, h: 128, bg: '#ffffff', fg: '#2f7a4a', font: 70 }) }));
-  sign.position.set(bedLen / 2, 1.06, wid / 2 + 0.002);
-  body.add(sign);
-  const sign2 = sign.clone();
-  sign2.position.z = -wid / 2 - 0.002;
-  sign2.rotation.y = Math.PI;
-  body.add(sign2);
+  // 侧面色带（不用文字）
+  for (const zs of [1, -1]) {
+    body.add(box(bedLen - 0.2, 0.1, 0.02, M('#ffd166'), bedLen / 2, 0.98, zs * (wid / 2 + 0.01), false));
+    body.add(box(bedLen - 0.2, 0.1, 0.02, M('#ffffff'), bedLen / 2, 1.12, zs * (wid / 2 + 0.01), false));
+  }
   // 车轮
   const wheels = [];
   for (const x of [0.6, len - 0.6]) {
@@ -425,13 +438,8 @@ export function makeRack(styles, depth = 0.8, width = 2.4) {
     m2.scale.setScalar(0.75);
     if (styles.length <= 2) g.add(m2);
   });
-  // 顶部招牌
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.5), new THREE.MeshBasicMaterial({ map: textTexture('材料架 · 按图选料', { w: 640, h: 160, bg: '#1d5d99', fg: '#ffffff', font: 70 }) }));
-  sign.position.set(-depth / 2 - 0.02, 2.15, 0);
-  sign.rotation.y = -Math.PI / 2;
-  g.add(sign);
-  g.add(box(0.05, 0.3, 0.05, frame, -depth / 2 + 0.04, 2.0, -0.8));
-  g.add(box(0.05, 0.3, 0.05, frame, -depth / 2 + 0.04, 2.0, 0.8));
+  // 顶部挡板（色块，不用文字）
+  g.add(box(0.06, 0.32, width, M('#2f80c8'), -depth / 2 + 0.02, 2.05, 0));
   return g;
 }
 
@@ -580,34 +588,6 @@ export function makeRing(radius = 0.8, color = '#ffd84a') {
   return m;
 }
 
-export function makeArrow(color = '#ff7a2f') {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial({ color });
-  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.4, 16), mat);
-  cone.rotation.x = Math.PI;
-  g.add(cone);
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.3, 10), mat);
-  stem.position.y = 0.32;
-  g.add(stem);
-  return g;
-}
-
-// 虚线矩形（地面或墙面）
-export function dashedRect(w, h, color = '#ffffff', dash = 0.18) {
-  const pts = [
-    new THREE.Vector3(-w / 2, 0, -h / 2),
-    new THREE.Vector3(w / 2, 0, -h / 2),
-    new THREE.Vector3(w / 2, 0, h / 2),
-    new THREE.Vector3(-w / 2, 0, h / 2),
-    new THREE.Vector3(-w / 2, 0, -h / 2),
-  ];
-  const geo = new THREE.BufferGeometry().setFromPoints(pts);
-  const line = new THREE.Line(geo, new THREE.LineDashedMaterial({ color, dashSize: dash, gapSize: dash * 0.7, transparent: true, opacity: 0.95 }));
-  line.computeLineDistances();
-  return line;
-}
-
-// 粗虚线（用细长方块拼成，线宽在移动端可见）
 export function thickDashedRect(w, h, color = '#ffffff', thick = 0.05, dash = 0.22, gap = 0.14) {
   const g = new THREE.Group();
   const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
@@ -631,5 +611,122 @@ export function thickDashedRect(w, h, color = '#ffffff', thick = 0.05, dash = 0.
   seg(w / 2, h / 2, -w / 2, h / 2);
   seg(-w / 2, h / 2, -w / 2, -h / 2);
   g.userData.mat = mat;
+  return g;
+}
+
+// —— 固定设施（表达房间用途；不可搬） ——
+export function makeFixture(kind) {
+  const k = FIXTURE_KINDS[kind];
+  const g = new THREE.Group();
+  const { w, d, h } = k;
+  switch (kind) {
+    case 'wardrobe': {
+      const body = M('#e9d3b0');
+      g.add(box(w, h, d, body, 0, h / 2, 0));
+      g.add(box(0.02, h - 0.2, 0.02, M('#b89a70'), 0, h / 2, d / 2 + 0.01, false));
+      for (const x of [-0.12, 0.12]) g.add(box(0.04, 0.22, 0.04, M('#7a5a3a'), x, h * 0.55, d / 2 + 0.03, false));
+      g.add(box(w + 0.06, 0.06, d + 0.06, M('#d2b48a'), 0, h, 0));
+      break;
+    }
+    case 'counter': {
+      g.add(box(w, h - 0.05, d, M('#f3efe6'), 0, (h - 0.05) / 2, 0));
+      g.add(box(w + 0.04, 0.05, d + 0.04, M('#8c9aa6', { r: 0.4 }), 0, h - 0.025, 0));
+      // 水槽与灶台
+      g.add(box(0.7, 0.04, 0.42, M('#c9d3db', { m: 0.4, r: 0.3 }), -w / 4, h + 0.005, 0, false));
+      g.add(cyl(0.03, 0.03, 0.3, M('#9aa4ad', { m: 0.6, r: 0.3 }), -w / 4, h + 0.15, -0.18, 8));
+      g.add(box(0.7, 0.03, 0.46, M('#2d3035'), w / 4, h + 0.01, 0, false));
+      for (const [x, z] of [[-0.16, -0.1], [0.16, -0.1], [-0.16, 0.12], [0.16, 0.12]]) g.add(cyl(0.08, 0.08, 0.015, M('#555b62'), w / 4 + x, h + 0.03, z, 14));
+      for (let i = 0; i < 4; i++) g.add(box(0.02, h - 0.25, 0.02, M('#c9c2b4'), -w / 2 + (i + 1) * (w / 5), (h - 0.05) / 2, d / 2 + 0.01, false));
+      break;
+    }
+    case 'fridge': {
+      g.add(box(w, h, d, M('#e8f1f6', { r: 0.4 }), 0, h / 2, 0));
+      g.add(box(w - 0.04, 0.02, 0.02, M('#b9c6cf'), 0, h * 0.62, d / 2 + 0.01, false));
+      g.add(box(0.04, 0.4, 0.04, M('#9aa4ad', { m: 0.5 }), w / 2 - 0.12, h * 0.78, d / 2 + 0.03, false));
+      g.add(box(0.04, 0.3, 0.04, M('#9aa4ad', { m: 0.5 }), w / 2 - 0.12, h * 0.45, d / 2 + 0.03, false));
+      break;
+    }
+    case 'shoecab': {
+      g.add(box(w, h, d, M('#cfa77c'), 0, h / 2, 0));
+      g.add(box(w - 0.08, 0.02, 0.02, M('#a07c55'), 0, h / 2, d / 2 + 0.01, false));
+      break;
+    }
+    case 'armchair': {
+      const f = M('#7fb2c9');
+      g.add(box(w, 0.4, d, f, 0, 0.25, 0));
+      g.add(box(w, 0.5, 0.18, f, 0, 0.6, -d / 2 + 0.09));
+      g.add(box(0.14, 0.3, d, f, -w / 2 + 0.07, 0.5, 0));
+      g.add(box(0.14, 0.3, d, f, w / 2 - 0.07, 0.5, 0));
+      break;
+    }
+    case 'toybox': {
+      g.add(box(w, h, d, M('#f2a65a'), 0, h / 2, 0));
+      g.add(box(w + 0.04, 0.06, d + 0.04, M('#e0823a'), 0, h, 0));
+      g.add(box(0.2, 0.12, 0.02, M('#ffffff'), 0, h * 0.6, d / 2 + 0.01, false));
+      break;
+    }
+  }
+  return g;
+}
+
+// —— 材料托盘（木栈板） ——
+export function makePallet() {
+  const g = new THREE.Group();
+  const wood = M('#c99c62');
+  const dark = M('#a67b45');
+  for (const z of [-0.36, 0, 0.36]) g.add(box(1.4, 0.06, 0.18, wood, 0, 0.1, z));
+  for (const x of [-0.6, 0, 0.6]) g.add(box(0.14, 0.08, 0.9, dark, x, 0.04, 0));
+  return g;
+}
+
+// —— 门框（门洞两侧立柱 + 门楣） ——
+export function makeDoorFrame(width, axis = 'z', h = 2.2, t = 0.3) {
+  const g = new THREE.Group();
+  const m = M('#d98c4e');
+  if (axis === 'z') {
+    g.add(box(t, h, 0.08, m, 0, h / 2, -width / 2 - 0.04));
+    g.add(box(t, h, 0.08, m, 0, h / 2, width / 2 + 0.04));
+    const lintel = box(t, 0.1, width + 0.16, m, 0, h, 0);
+    lintel.userData.lintel = true;
+    g.add(lintel);
+  }
+  return g;
+}
+
+// —— 窗（贴在内墙面，朝 +x） ——
+export function makeWindow(w = 1.4, h = 1.1) {
+  const g = new THREE.Group();
+  const fr = M('#ffffff');
+  g.add(box(0.02, h, w, M('#cfeaff', { r: 0.15, extra: { emissive: '#bfe3ff', emissiveIntensity: 0.5 } }), 0, 0, 0, false));
+  g.add(box(0.06, 0.08, w + 0.12, fr, 0.02, h / 2 + 0.04, 0, false));
+  g.add(box(0.1, 0.08, w + 0.12, fr, 0.04, -h / 2 - 0.04, 0, false));
+  g.add(box(0.06, h, 0.08, fr, 0.02, 0, -w / 2 - 0.02, false));
+  g.add(box(0.06, h, 0.08, fr, 0.02, 0, w / 2 + 0.02, false));
+  g.add(box(0.05, h, 0.05, fr, 0.02, 0, 0, false));
+  return g;
+}
+
+// —— 施工目标框（当前墙块/地格的轻量轮廓） ——
+export function makeTargetFrame() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9, depthWrite: false });
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    m.renderOrder = 6;
+    g.add(m);
+  }
+  g.userData.mat = mat;
+  // 设置为 w×h 的矩形框（本地 XY 平面）
+  g.userData.setSize = (w, h, t = 0.05) => {
+    const [top, bottom, left, right] = g.children;
+    top.scale.set(w + t, t, 1);
+    top.position.set(0, h / 2, 0);
+    bottom.scale.set(w + t, t, 1);
+    bottom.position.set(0, -h / 2, 0);
+    left.scale.set(t, h + t, 1);
+    left.position.set(-w / 2, 0, 0);
+    right.scale.set(t, h + t, 1);
+    right.position.set(w / 2, 0, 0);
+  };
   return g;
 }

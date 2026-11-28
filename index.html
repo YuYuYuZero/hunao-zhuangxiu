@@ -13,34 +13,35 @@
   <body>
     <div id="app">
       <canvas id="c"></canvas>
-      <div id="labels"></div>
 
       <div id="hud" class="hidden">
-        <div id="goals">
-          <div class="goals-head"><span>委托进度</span><button id="goalsToggle">收起</button></div>
-          <div id="goalsBody"></div>
+        <div id="topbar">
+          <div id="timerPill" class="pill"><span id="timerIcon"></span><span id="timer">0:00</span></div>
+          <div id="progPill" class="pill"><span id="progIcon"></span><div class="pbar"><i id="progFill"></i></div><span id="progPct">0%</span></div>
         </div>
-        <div id="timer">0:00</div>
         <div id="topRight">
-          <button id="btnBlueprint" class="hbtn">📋 图纸</button>
-          <button id="btnPause" class="hbtn">⏸</button>
+          <button id="btnBlueprint" class="rbtn" aria-label="图纸"></button>
+          <button id="btnPause" class="rbtn" aria-label="暂停"></button>
         </div>
-        <div id="guide" class="hidden"></div>
-        <div id="toasts"></div>
+        <div id="hint" class="hidden"></div>
+        <div id="toast" class="hidden"></div>
+        <div id="workChip" class="chip hidden"></div>
+        <div id="inspect" class="chip hidden"></div>
+        <div id="viewBadge" class="hidden"></div>
         <div id="banner" class="hidden"></div>
-        <div id="viewBadge" class="hidden">👀 查看中 · 计时暂停 · 松手回到工作视角</div>
-        <div id="joyZone">
-          <div id="joyBase"><div id="joyKnob"></div></div>
-          <div class="joy-hint">移动</div>
+        <div id="joyZone"><div id="joyBase"><div id="joyKnob"></div></div></div>
+        <div id="actArea">
+          <div id="rollerGauge" class="hidden"></div>
+          <button id="altBtn" class="hidden"></button>
+          <button id="actBtn" class="mode-idle"><span id="actIcon"></span><span id="actLabel"></span></button>
         </div>
-        <button id="actBtn" class="mode-idle"><span id="actLabel">·</span></button>
       </div>
 
       <div id="matPanel" class="hidden"></div>
       <div id="blueprint" class="overlay hidden"></div>
       <div id="menu" class="overlay hidden"></div>
       <div id="screen" class="overlay"></div>
-      <div id="rotate" class="hidden"><div>📱↻</div><p>请将手机横过来游玩</p></div>
+      <div id="rotate" class="hidden"><div id="rotIcon"></div><p>请横屏游玩</p></div>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -48,11 +48,3 @@ export const MATERIAL_STYLES = {
     desc: '拼图图标 · 拼块纹',
   },
 };
-
-export function styleOf(id) {
-  return MATERIAL_STYLES[id];
-}
-
-export function typeOf(styleId) {
-  return MATERIAL_TYPES[MATERIAL_STYLES[styleId].type];
-}

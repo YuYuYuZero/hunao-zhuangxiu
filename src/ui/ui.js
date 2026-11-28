@@ -1,66 +1,57 @@
-// DOM 界面：HUD、选料面板、图纸、暂停菜单与各屏幕
-import { MATERIAL_STYLES, MATERIAL_TYPES } from '../logic/materials.js';
-import { LEVELS, nextLevelId, zoneBlockCount } from '../logic/levels.js';
-import { SCORE } from '../logic/state.js';
-import { materialIconURL, patternSwatchURL } from '../render/textures.js';
-import { drawBlueprintMap } from './blueprintMap.js';
+// DOM 界面：顶部状态、操作区、查看卡、选料面板、图纸、暂停与结果。默认安静，交互时才表达。
+import { MATERIAL_STYLES } from '../logic/materials.js';
+import { LEVELS, nextLevelId } from '../logic/levels.js';
+import { PAINT, TILE } from '../logic/constants.js';
+import { icon } from './icons.js';
+import { drawCornerCard, drawSwatch } from './blueprintCards.js';
 import { sfx } from '../game/audio.js';
 
 const $ = (id) => document.getElementById(id);
 
-const DECOR_NAMES = {
-  frames: '照片墙', plant: '绿植', pillow: '枕头', wallshelf: '墙上书架', desklamp: '台灯', chair: '椅子',
-  books: '书本', tv: '电视', cushions: '抱枕', floorlamp: '落地灯', rug: '地毯', toys: '玩具',
-};
-
-function fmtTime(sec) {
+export function fmtTime(sec) {
   if (sec === null || sec === undefined) return '—';
-  const s = Math.max(0, Math.round(sec));
+  const s = Math.max(0, Math.ceil(sec - 1e-6));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-function starStr(n, max = 3) {
-  let s = '';
-  for (let i = 0; i < max; i++) s += `<span class="${i < n ? 'on' : 'off'}">★</span>`;
-  return s;
-}
-
-function matChip(styleId, size = 28) {
-  const s = MATERIAL_STYLES[styleId];
-  return `<span class="matchip"><img src="${materialIconURL(styleId, 64)}" style="width:${size}px;height:${size}px"/><b>${s.name}</b><img class="sw" src="${patternSwatchURL(styleId)}"/></span>`;
-}
-
-function verbOf(zone) {
-  return MATERIAL_TYPES[MATERIAL_STYLES[zone.material].type].verb;
 }
 
 // ———————————————————— HUD ————————————————————
 export class Hud {
   constructor() {
     this.el = $('hud');
-    this.goalsBody = $('goalsBody');
     this.timer = $('timer');
+    this.timerPill = $('timerPill');
+    this.progFill = $('progFill');
+    this.progPct = $('progPct');
     this.actBtn = $('actBtn');
+    this.actIcon = $('actIcon');
     this.actLabel = $('actLabel');
-    this.guideEl = $('guide');
-    this.toasts = $('toasts');
+    this.altBtn = $('altBtn');
+    this.gauge = $('rollerGauge');
+    this.toastEl = $('toast');
+    this.hintEl = $('hint');
+    this.inspectEl = $('inspect');
+    this.workEl = $('workChip');
     this.bannerEl = $('banner');
     this.viewBadge = $('viewBadge');
-    this._goalsHtml = '';
+    $('btnBlueprint').innerHTML = icon('blueprint');
+    $('btnPause').innerHTML = icon('pause');
+    $('timerIcon').innerHTML = icon('clock');
+    $('progIcon').innerHTML = icon('house');
+    this.viewBadge.innerHTML = `${icon('eye')}<span>松手回到工作视角</span>`;
     this._act = '';
-    this._recent = new Map();
-    $('goalsToggle').addEventListener('click', () => {
-      $('goals').classList.toggle('collapsed');
-      $('goalsToggle').textContent = $('goals').classList.contains('collapsed') ? '展开' : '收起';
-    });
+    this._alt = '';
+    this._gauge = '';
+    this._toastAt = new Map();
   }
 
   show(game) {
     this.el.classList.remove('hidden');
-    this.bannerEl.classList.add('hidden');
-    this.toasts.innerHTML = '';
-    this._goalsHtml = '';
-    this.guide(null);
+    this.bannerEl.className = 'hidden';
+    this.hideInspect();
+    this.hideWork();
+    this.hint(null);
+    this.toastEl.className = 'hidden';
+    this.setAlt(null);
     $('btnBlueprint').onclick = (e) => {
       e.stopPropagation();
       game.openBlueprint();
@@ -68,6 +59,11 @@ export class Hud {
     $('btnPause').onclick = (e) => {
       e.stopPropagation();
       game.openMenu();
+    };
+    this.altBtn.onpointerdown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      game.onAlt();
     };
   }
 
@@ -77,7 +73,14 @@ export class Hud {
 
   setTimer(text, warn) {
     if (this.timer.textContent !== text) this.timer.textContent = text;
-    this.timer.classList.toggle('warn', !!warn);
+    this.timerPill.classList.toggle('warn', !!warn);
+  }
+
+  setProgress(ratio) {
+    const pct = Math.floor(ratio * 100 + 1e-6);
+    this.progFill.style.width = pct + '%';
+    const t = pct + '%';
+    if (this.progPct.textContent !== t) this.progPct.textContent = t;
   }
 
   setPaused(p) {
@@ -88,91 +91,140 @@ export class Hud {
     this.viewBadge.classList.toggle('hidden', !v);
   }
 
-  setGoals(state, force) {
-    const rem = state.remainingTasks();
-    const last = rem.length <= 2 && !state.level.tutorial;
-    let html = '';
-    for (const z of state.zones) {
-      const st = state.zoneStatus(z.id);
-      const trash = state.trashOf(z.id);
-      const loaded = trash.filter((t) => t.state === 'loaded').length;
-      const furn = state.furnitureOf(z.id);
-      const s = MATERIAL_STYLES[z.material];
-      const isRem = (kind, id) => last && rem.some((r) => r.kind === kind && (r.id === id || r.zone === z.id && kind !== 'trash' && kind !== 'furniture'));
-      html += `<div class="zc ${z.complete ? 'done' : ''}">
-        <div class="zc-h"><b>${z.id}</b>${z.name}<span class="zst ${st.key}">${st.text}</span></div>
-        <div class="zc-r ${loaded === trash.length ? 'ok' : ''} ${last && loaded < trash.length ? 'last' : ''}">🗑 清运 ${loaded}/${trash.length}</div>
-        <div class="zc-r ${z.boundMaterialId ? 'ok' : ''} ${isRem('deliver', z.id) ? 'last' : ''}"><img src="${materialIconURL(z.material, 48)}"/>${s.name} ${z.boundMaterialId ? '✓' : '未送'}</div>
-        <div class="zc-r ${z.constructionDone ? 'ok' : ''} ${isRem('build', z.id) ? 'last' : ''}">🛠 ${verbOf(z)} ${Math.floor(z.progress * 100)}%</div>
-        ${furn.map((f) => `<div class="zc-r ${f.state === 'placed' ? 'ok' : ''} ${last && f.state !== 'placed' ? 'last' : ''}">🛋 ${f.name} ${f.state === 'placed' ? '✓' : '未归位'}</div>`).join('')}
-        <div class="zc-mini">
-          <span class="${loaded === trash.length ? 'ok' : ''}">🗑${loaded}/${trash.length}</span>
-          <span class="${z.boundMaterialId ? 'ok' : ''}"><img src="${materialIconURL(z.material, 48)}"/>${z.boundMaterialId ? '✓' : '✗'}</span>
-          <span class="${z.constructionDone ? 'ok' : ''}">🛠${Math.floor(z.progress * 100)}%</span>
-          ${furn.map((f) => `<span class="${f.state === 'placed' ? 'ok' : ''}">🛋${f.state === 'placed' ? '✓' : '✗'}</span>`).join('')}
-        </div>
-      </div>`;
-    }
-    if (force || html !== this._goalsHtml) {
-      this._goalsHtml = html;
-      this.goalsBody.innerHTML = html;
-    }
-  }
-
-  setAction(label, mode) {
-    const key = label + '|' + mode;
+  setAction({ icon: ic = '', label = '', mode = 'idle' }) {
+    const key = ic + label + mode;
     if (key === this._act) return;
     this._act = key;
-    this.actLabel.innerHTML = label ? label.replace(/\n/g, '<br>') : '·';
+    this.actIcon.innerHTML = ic ? icon(ic) : '';
+    this.actLabel.textContent = label;
     this.actBtn.className = 'mode-' + mode;
   }
 
-  toast(text, type = 'info', ms = 1800) {
-    const now = performance.now();
-    if (this._recent.get(text) > now - 700) return;
-    this._recent.set(text, now);
-    const el = document.createElement('div');
-    el.className = 'toast ' + type;
-    el.textContent = text;
-    this.toasts.appendChild(el);
-    while (this.toasts.children.length > 3) this.toasts.firstChild.remove();
-    setTimeout(() => el.classList.add('out'), ms);
-    setTimeout(() => el.remove(), ms + 400);
-  }
-
-  guide(text) {
-    if (!text) {
-      this.guideEl.classList.add('hidden');
-      this._guide = null;
+  setAlt(a) {
+    const key = a ? a.icon + a.label : '';
+    if (key === this._alt) return;
+    this._alt = key;
+    if (!a) {
+      this.altBtn.classList.add('hidden');
       return;
     }
-    if (text === this._guide) return;
-    this._guide = text;
-    this.guideEl.textContent = text;
-    this.guideEl.classList.remove('hidden');
-    this.guideEl.classList.remove('pop');
-    void this.guideEl.offsetWidth;
-    this.guideEl.classList.add('pop');
+    this.altBtn.innerHTML = `${icon(a.icon)}<span>${a.label}</span>`;
+    this.altBtn.classList.remove('hidden');
+  }
+
+  // 滚筒余量：颜色 + 份数格
+  setRoller(roller, show) {
+    const key = show ? `${roller.color}|${roller.units}` : '';
+    if (key === this._gauge) return;
+    this._gauge = key;
+    if (!show) {
+      this.gauge.classList.add('hidden');
+      return;
+    }
+    const c = roller.color ? MATERIAL_STYLES[roller.color].color : '#ddd';
+    let pips = '';
+    for (let i = 0; i < PAINT.rollerCap; i++) pips += `<i class="${i < roller.units ? 'on' : ''}" style="${i < roller.units ? `background:${c}` : ''}"></i>`;
+    this.gauge.innerHTML = `${icon('roller')}<span class="pips">${pips}</span>`;
+    this.gauge.classList.remove('hidden');
+    this.gauge.classList.toggle('empty', roller.units === 0);
+  }
+
+  flashGauge() {
+    this.gauge.classList.remove('flash');
+    void this.gauge.offsetWidth;
+    this.gauge.classList.add('flash');
+  }
+
+  // 单条短提示：去重、限频
+  toast(text, type = 'info', ms = 1500) {
+    const now = performance.now();
+    if ((this._toastAt.get(text) || -1e9) > now - 2500) return;
+    this._toastAt.set(text, now);
+    this.toastEl.textContent = text;
+    this.toastEl.className = 'show ' + type;
+    clearTimeout(this._toastT);
+    this._toastT = setTimeout(() => (this.toastEl.className = 'hidden'), ms);
+  }
+
+  hint(text) {
+    if (!text) {
+      this.hintEl.classList.add('hidden');
+      this._hint = null;
+      return;
+    }
+    if (text === this._hint) return;
+    this._hint = text;
+    this.hintEl.textContent = text;
+    this.hintEl.classList.remove('hidden');
   }
 
   banner(text, type) {
     this.bannerEl.textContent = text;
     this.bannerEl.className = 'banner ' + type;
   }
+
+  // 浮动小卡：优先放在锚点上方，避开人物、按钮和屏幕边缘
+  _place(el, x, y, avoid) {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const r = el.getBoundingClientRect();
+    const w = r.width;
+    const h = r.height;
+    const cands = [
+      [x - w / 2, y - h - 16],
+      [x - w / 2, y + 26],
+      [x + 26, y - h / 2],
+      [x - w - 26, y - h / 2],
+    ];
+    const overlaps = (cx, cy) => avoid.some((a) => cx < a.x1 && cx + w > a.x0 && cy < a.y1 && cy + h > a.y0);
+    let best = null;
+    for (const c of cands) {
+      c[0] = Math.max(8, Math.min(W - w - 8, c[0]));
+      c[1] = Math.max(8, Math.min(H - h - 8, c[1]));
+      if (!overlaps(c[0], c[1])) {
+        best = c;
+        break;
+      }
+    }
+    best = best || cands[0];
+    el.style.transform = `translate(${best[0].toFixed(0)}px,${best[1].toFixed(0)}px)`;
+  }
+
+  inspect(html, x, y, avoid) {
+    if (this.inspectEl.innerHTML !== html) this.inspectEl.innerHTML = html;
+    this.inspectEl.classList.remove('hidden');
+    this._place(this.inspectEl, x, y, avoid);
+  }
+  hideInspect() {
+    this.inspectEl.classList.add('hidden');
+  }
+  work(html, x, y, avoid) {
+    if (this.workEl.innerHTML !== html) this.workEl.innerHTML = html;
+    this.workEl.classList.remove('hidden');
+    this._place(this.workEl, x, y, avoid);
+  }
+  hideWork() {
+    this.workEl.classList.add('hidden');
+  }
+
+  avoidRects() {
+    const rects = [];
+    for (const id of ['joyBase', 'actArea', 'topbar', 'topRight']) {
+      const r = $(id).getBoundingClientRect();
+      if (r.width) rects.push({ x0: r.left - 6, x1: r.right + 6, y0: r.top - 6, y1: r.bottom + 6 });
+    }
+    return rects;
+  }
 }
 
 // ———————————————————— 选料面板（不暂停计时） ————————————————————
-const REASON_TEXT = {
-  sentAll: '已送齐',
-  enough: '已领够，先送去',
-  cap: '在场材料已达上限',
-  closed: '已全部送齐',
-};
-
 export class MaterialPanel {
   constructor() {
     this.el = $('matPanel');
     this.handlers = null;
+  }
+  get isOpen() {
+    return !this.el.classList.contains('hidden');
   }
   open(handlers) {
     this.handlers = handlers;
@@ -181,43 +233,26 @@ export class MaterialPanel {
   }
   close() {
     this.el.classList.add('hidden');
+    this.el.innerHTML = '';
     this.handlers = null;
   }
-  render({ mode, options, heldStyle, state }) {
-    const exchange = mode === 'exchange';
-    const field = state.inField(exchange && heldStyle ? state.materials.find((m) => m.state === 'held')?.id : null).length;
-    const groups = {};
-    for (const o of options) {
-      const t = MATERIAL_STYLES[o.styleId].type;
-      (groups[t] = groups[t] || []).push(o);
-    }
-    let html = `<div class="mp-head">
-      <div><div class="mp-title">${exchange ? '材料架 · 退回或免费更换' : '材料架 · 按图纸选一份'}</div>
-      <div class="mp-sub">⏱ 选料时计时继续 · 每份够一个施工区 · 在场未交付 ${field}/${state.inFieldCap}</div></div>
-      <button class="mp-x" data-act="cancel">✕</button></div>`;
-    for (const [type, opts] of Object.entries(groups)) {
-      html += `<div class="mp-group"><div class="mp-gt">${MATERIAL_TYPES[type].name}</div><div class="mp-cards">`;
-      for (const o of opts) {
+  render({ options, full }) {
+    const cards = options
+      .map((o) => {
         const s = MATERIAL_STYLES[o.styleId];
-        const same = exchange && heldStyle === o.styleId;
-        const disabled = !o.available || same;
-        const act = same ? '手上就是这份' : !o.available ? REASON_TEXT[o.reason] : exchange ? '换成这份' : '拿这份';
-        html += `<button class="mcard ${disabled ? 'dis' : ''}" data-style="${o.styleId}" ${disabled ? 'disabled' : ''}>
-          <img class="mi" src="${materialIconURL(o.styleId, 96)}"/>
-          <div class="mn">${s.name}</div>
-          <div class="mt">${MATERIAL_TYPES[s.type].name} · 1${MATERIAL_TYPES[s.type].unit}</div>
-          <img class="ms" src="${patternSwatchURL(o.styleId)}"/>
-          <div class="md">${s.desc}</div>
-          <div class="ma">${act}</div>
+        return `<button class="mcard ${o.available ? '' : 'dis'}" data-style="${o.styleId}" ${o.available ? '' : 'disabled'}>
+          <canvas class="msw" data-sw="${o.styleId}"></canvas>
+          <span class="mrow">${icon(s.type === 'paint' ? 'bucket' : 'tilebox')}<b>${s.name}</b></span>
+          <span class="mcap">${icon(s.type === 'paint' ? 'roller' : 'trowel')}×${s.type === 'paint' ? PAINT.bucketUnits : TILE.boxUnits}</span>
         </button>`;
-      }
-      html += '</div></div>';
-    }
-    html += `<div class="mp-foot">
-      <button class="btn ghost" data-act="blueprint">📋 查看图纸核对</button>
-      ${exchange ? `<button class="btn warn" data-act="return">退回手上的${MATERIAL_STYLES[heldStyle].name}</button>` : ''}
-      <button class="btn ghost" data-act="cancel">取消</button></div>`;
-    this.el.innerHTML = html;
+      })
+      .join('');
+    this.el.innerHTML = `<div class="mp-head"><span class="sh-title">${icon('rack')}选料</span>
+        ${full ? '<span class="mp-full">场上材料已满，先用完或退回</span>' : '<span class="mp-sub">计时中</span>'}
+        <button class="rbtn small" data-act="blueprint" aria-label="图纸">${icon('blueprint')}</button>
+        <button class="rbtn small" data-act="cancel" aria-label="关闭">${icon('close')}</button></div>
+      <div class="mp-cards">${cards}</div>`;
+    this.el.querySelectorAll('canvas[data-sw]').forEach((c) => drawSwatch(c, c.dataset.sw));
     this.el.querySelectorAll('[data-style]').forEach((b) => {
       b.onclick = () => {
         if (b.disabled) return;
@@ -228,88 +263,99 @@ export class MaterialPanel {
     this.el.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => {
         sfx.play('click');
-        const a = b.dataset.act;
-        if (a === 'cancel') this.handlers?.onCancel();
-        else if (a === 'blueprint') this.handlers?.onBlueprint();
-        else if (a === 'return') this.handlers?.onReturn();
+        if (b.dataset.act === 'cancel') this.handlers?.onCancel();
+        else this.handlers?.onBlueprint();
       };
     });
   }
 }
 
-// ———————————————————— 图纸 ————————————————————
-function zoneReqHtml(level, state) {
-  return level.zones
-    .map((zc) => {
-      const z = state.zone(zc.id);
-      const st = state.zoneStatus(zc.id);
-      const trash = state.trashOf(zc.id);
-      const loaded = trash.filter((t) => t.state === 'loaded').length;
-      const furn = state.furnitureOf(zc.id);
-      const s = MATERIAL_STYLES[zc.material];
-      const decor = (zc.decor || []).map((d) => DECOR_NAMES[d.kind]).filter(Boolean);
-      return `<div class="req ${z.complete ? 'done' : ''}">
-        <div class="req-h"><b>${zc.id}</b>${zc.name}<span class="zst ${st.key}">${st.text}</span></div>
-        <div class="req-r"><i>①清运</i>${trash.map((t) => `<span class="${t.state === 'loaded' ? 'ok' : ''}">${t.name}</span>`).join('、')} <em>${loaded}/${trash.length} 已装车</em></div>
-        <div class="req-r"><i>②材料</i>${matChip(zc.material)}<em>${s.desc}</em></div>
-        <div class="req-r"><i>③施工</i>${verbOf(zc)}（${zoneBlockCount(zc)}块）<em>${Math.floor(z.progress * 100)}%</em></div>
-        <div class="req-r"><i>④归位</i>${furn.map((f) => `<span class="${f.state === 'placed' ? 'ok' : ''}">${f.name}</span>`).join('、')}</div>
-        ${decor.length ? `<div class="req-r dim"><i>完工后</i>${decor.join('、')}出现</div>` : ''}
-      </div>`;
-    })
-    .join('');
-}
-
-function blueprintBody(game) {
-  const L = game.level;
-  return `
-    <div class="bp-commission">“${L.commission}”</div>
-    <div class="bp-grid">
-      <div class="bp-images col">
-        <figure><img src="${game.beforeImage}"/><figcaption>当前旧屋</figcaption></figure>
-        <figure><img src="${game.finalImage}"/><figcaption>最终效果</figcaption></figure>
-      </div>
-      <div class="bp-map"><canvas class="bpcanvas"></canvas>
-        <div class="bp-legend"><span><i class="lg x"></i>要清运的旧物</span><span><i class="lg zone"></i>施工区（纹样=所需材料）</span><span><i class="lg tray"></i>材料位（托盘）</span><span><i class="lg dash"></i>家具最终位置</span></div>
-      </div>
-      <div class="bp-reqs">${zoneReqHtml(L, game.state)}
-        <div class="bp-tip">两个区域可以各自推进，先做哪一角都行。开工需同时满足：对应旧物已装车 + 正确材料已送到托盘。</div>
-      </div>
-    </div>`;
+// ———————————————————— 图纸：按房间分组的目标示意卡 ————————————————————
+function roomGroupHtml(state, room) {
+  const st = state.roomStatus(room.id);
+  const cards = [];
+  for (const w of st.walls) {
+    const done = w.done === w.total;
+    cards.push(`<div class="bp-card ${done ? 'done' : ''}">
+      <canvas data-card="wall" data-style="${w.style}"></canvas>
+      <div class="bp-cf">${icon('roller')}<span>${done ? icon('check', 'ok') : `${w.done}/${w.total}`}</span></div>
+    </div>`);
+  }
+  for (const f of st.floors) {
+    const done = f.done === f.total;
+    cards.push(`<div class="bp-card ${done ? 'done' : ''}">
+      <canvas data-card="floor" data-style="${f.style}"></canvas>
+      <div class="bp-cf">${icon('trowel')}<span>${done ? icon('check', 'ok') : `${f.done}/${f.total}`}</span></div>
+    </div>`);
+  }
+  const foot = [];
+  if (st.trash.total) foot.push(`<span class="${st.trash.done === st.trash.total ? 'ok' : ''}">${icon('trash')}${st.trash.done}/${st.trash.total}</span>`);
+  if (st.delivery !== null) foot.push(`<span class="${st.delivery ? 'ok' : ''}">${icon('tilebox')}${st.delivery ? icon('check') : icon('cross', 'no')}</span>`);
+  if (st.furniture.total) foot.push(`<span class="${st.furniture.done === st.furniture.total ? 'ok' : ''}">${icon('sofa')}${st.furniture.done}/${st.furniture.total}</span>`);
+  return `<div class="bp-room ${st.complete ? 'done' : ''}">
+    <div class="bp-rh"><span>${room.name}</span>${st.complete ? icon('check', 'ok') : ''}</div>
+    <div class="bp-cards">${cards.join('')}</div>
+    <div class="bp-rf">${foot.join('')}</div>
+  </div>`;
 }
 
 export class BlueprintView {
   constructor() {
     this.el = $('blueprint');
   }
-  open(game, onClose) {
-    game.state._playerPos = { x: game.player.x, z: game.player.z };
+  get isOpen() {
+    return !this.el.classList.contains('hidden');
+  }
+  // mode: 'start'（开局，主按钮「开始」）| 'view'
+  open(game, { mode = 'view', onClose, onBack }) {
+    const state = game.state;
+    const groups = state.rooms.map((r) => roomGroupHtml(state, r)).join('');
+    const L = game.level;
+    const start = mode === 'start';
     this.el.innerHTML = `<div class="sheet bp">
-      <div class="sheet-head"><h2>📋 委托图纸 · ${game.level.name}</h2><span class="paused-tag">⏸ 计时已暂停</span><button class="btn primary" data-close>回到工作</button></div>
-      ${blueprintBody(game)}
+      <div class="sheet-head">
+        <span class="sh-title">${icon('blueprint')}${start ? `${L.tag} · ${L.name}` : '图纸'}</span>
+        ${start ? `<span class="sh-sub">${L.timeLimit ? `${icon('clock')}${fmtTime(L.timeLimit)}` : '不限时'}</span>` : '<span class="sh-sub">计时暂停</span>'}
+        ${start ? '' : `<button class="rbtn small" data-close aria-label="关闭">${icon('close')}</button>`}
+      </div>
+      ${start ? `<div class="bp-quote">${L.commission}</div>` : ''}
+      <div class="bp-rooms">${groups}</div>
+      ${start ? `<div class="sheet-foot"><button class="btn ghost" data-back>${icon('home')}<span>选关</span></button><button class="btn primary big" data-close>${icon('play')}<span>开始</span></button></div>` : ''}
     </div>`;
     this.el.classList.remove('hidden');
     this.el.onpointerdown = (e) => e.stopPropagation();
-    requestAnimationFrame(() => drawBlueprintMap(this.el.querySelector('.bpcanvas'), game.level, game.state));
-    const close = () => {
-      sfx.play('click');
+    requestAnimationFrame(() => this.el.querySelectorAll('canvas[data-card]').forEach((c) => drawCornerCard(c, { mode: c.dataset.card, style: c.dataset.style })));
+    const finish = () => {
       this.el.classList.add('hidden');
       this.el.innerHTML = '';
       window.removeEventListener('keydown', onKey, true);
+    };
+    const close = () => {
+      sfx.play('click');
+      finish();
       onClose && onClose();
     };
     const onKey = (e) => {
-      if (e.code === 'Escape' || e.code === 'Tab' || e.code === 'KeyM') {
+      const closeKeys = start ? ['Enter', 'Space'] : ['Escape', 'Tab', 'KeyM'];
+      if (closeKeys.includes(e.code)) {
         e.preventDefault();
         e.stopPropagation();
         close();
       }
     };
     window.addEventListener('keydown', onKey, true);
-    this.el.querySelector('[data-close]').onclick = close;
+    this._finish = finish;
+    this.el.querySelectorAll('[data-close]').forEach((b) => (b.onclick = close));
+    const back = this.el.querySelector('[data-back]');
+    if (back)
+      back.onclick = () => {
+        sfx.play('click');
+        finish();
+        onBack && onBack();
+      };
   }
-  get isOpen() {
-    return !this.el.classList.contains('hidden');
+  close() {
+    if (this._finish) this._finish();
   }
 }
 
@@ -317,174 +363,137 @@ export class BlueprintView {
 export class Menu {
   constructor() {
     this.el = $('menu');
+    this._finish = null;
   }
-  open(h) {
-    this.el.innerHTML = `<div class="sheet small">
-      <h2>⏸ 暂停</h2>
-      <button class="btn primary" data-a="resume">继续施工</button>
-      <button class="btn" data-a="unstuck">卡住了？免费脱困</button>
-      <button class="btn" data-a="restart">重新开始本单</button>
-      <button class="btn ghost" data-a="exit">退出到选关</button>
-      <div class="kb">键盘：WASD/方向键 移动 · 空格/J 交互（按住施工）· M/Tab 图纸 · Esc 暂停 · 鼠标拖动查看</div>
-    </div>`;
-    this.el.classList.remove('hidden');
-    this.el.onpointerdown = (e) => e.stopPropagation();
-    const close = () => {
+  open(h, muted) {
+    const finish = () => {
       this.el.classList.add('hidden');
       this.el.innerHTML = '';
       window.removeEventListener('keydown', onKey, true);
+      this._finish = null;
+    };
+    const render = () => {
+      this.el.innerHTML = `<div class="sheet small menu">
+        <div class="sh-title center">${icon('pause')}暂停</div>
+        <button class="btn primary big" data-a="resume">${icon('play')}<span>继续</span></button>
+        <div class="menu-row">
+          <button class="btn" data-a="blueprint">${icon('blueprint')}<span>图纸</span></button>
+          <button class="btn" data-a="restart">${icon('retry')}<span>重来</span></button>
+        </div>
+        <div class="menu-row minor">
+          <button class="btn ghost" data-a="unstuck">${icon('unstuck')}<span>脱困</span></button>
+          <button class="btn ghost" data-a="sound">${icon(muted ? 'mute' : 'sound')}<span>${muted ? '已静音' : '音效'}</span></button>
+          <button class="btn ghost" data-a="exit">${icon('home')}<span>选关</span></button>
+        </div>
+      </div>`;
+      this.el.querySelectorAll('[data-a]').forEach((b) => {
+        b.onclick = () => {
+          sfx.play('click');
+          const a = b.dataset.a;
+          if (a === 'sound') {
+            muted = !muted;
+            h.onSound(muted);
+            render();
+            return;
+          }
+          if (a === 'blueprint') {
+            // 从暂停进入图纸，返回后仍在暂停菜单
+            this.el.classList.add('hidden');
+            h.onBlueprint(() => this.el.classList.remove('hidden'));
+            return;
+          }
+          finish();
+          if (a === 'resume') h.onResume();
+          else if (a === 'unstuck') h.onUnstuck();
+          else if (a === 'restart') h.onRestart();
+          else if (a === 'exit') h.onExit();
+        };
+      });
     };
     const onKey = (e) => {
-      if (e.code === 'Escape') {
+      if (e.code === 'Escape' && !this.el.classList.contains('hidden')) {
         e.preventDefault();
         e.stopPropagation();
-        close();
+        finish();
         h.onResume();
       }
     };
+    render();
+    this.el.classList.remove('hidden');
+    this.el.onpointerdown = (e) => e.stopPropagation();
     window.addEventListener('keydown', onKey, true);
-    this.el.querySelectorAll('[data-a]').forEach((b) => {
-      b.onclick = () => {
-        sfx.play('click');
-        const a = b.dataset.a;
-        close();
-        if (a === 'resume') h.onResume();
-        else if (a === 'unstuck') h.onUnstuck();
-        else if (a === 'restart') h.onRestart();
-        else if (a === 'exit') h.onExit();
-      };
-    });
+    this._finish = finish;
+  }
+  close() {
+    if (this._finish) this._finish();
   }
 }
 
-// ———————————————————— 屏幕 ————————————————————
+// ———————————————————— 开始页与结果 ————————————————————
 export class Screens {
   constructor() {
     this.el = $('screen');
   }
   hide() {
-    this.el.classList.add('hidden');
+    this.el.className = 'overlay hidden';
     this.el.innerHTML = '';
   }
-  _show(html, cls = '') {
+  _show(html, cls) {
     this.el.className = 'overlay ' + cls;
     this.el.innerHTML = html;
     this.el.onpointerdown = (e) => e.stopPropagation();
   }
 
-  title(onStart, save) {
-    this._show(`<div class="title-wrap">
-      <div class="logo">胡闹<span>装修</span></div>
-      <div class="slogan">清旧物 · 选材料 · 刷墙铺地 · 家具归位<br/>在限时内把杂乱旧屋变成新家</div>
-      <button class="btn primary big" data-start>开始接单</button>
-      <div class="title-foot">横屏 · 单人 · 3D 原型 v0.3<button class="link" data-mute>${save.data.muted ? '🔇 已静音' : '🔊 音效开'}</button></div>
-    </div>`, 'title');
-    this.el.querySelector('[data-start]').onclick = () => {
-      sfx.unlock();
-      sfx.play('click');
-      onStart();
-    };
-    this.el.querySelector('[data-mute]').onclick = (e) => {
-      const m = !save.data.muted;
-      save.setMuted(m);
-      sfx.setMuted(m);
-      e.target.textContent = m ? '🔇 已静音' : '🔊 音效开';
-    };
-  }
-
-  levelSelect(save, onPick, onBack) {
+  home(save, onPick, onMute) {
     const cards = LEVELS.map((L) => {
       const rec = save.level(L.id);
       const unlocked = save.isUnlocked(L.id);
-      const kinds = L.zones.map((z) => `${z.id} ${z.name}`).join(' · ');
-      return `<button class="lcard ${unlocked ? '' : 'locked'}" data-id="${L.id}" ${unlocked ? '' : 'disabled'}>
-        <div class="lc-tag">${L.tag}</div>
-        <div class="lc-name">${L.name}</div>
-        <div class="lc-kinds">${kinds}</div>
-        <div class="lc-stars">${starStr(rec?.bestStars || 0)}</div>
-        <div class="lc-meta">${L.timeLimit ? `限时 ${fmtTime(L.timeLimit)}` : '不计失败时间'}${rec?.bestScore ? ` · 最高 ${Math.floor(rec.bestScore)}分` : ''}${rec?.bestTime ? ` · 最快 ${fmtTime(rec.bestTime)}` : ''}</div>
-        ${unlocked ? '' : `<div class="lc-lock">🔒 ${L.tutorial ? '' : '上一单二星解锁'}</div>`}
+      const meta = !unlocked
+        ? icon('lock')
+        : rec?.cleared
+          ? `${icon('check', 'ok')}<span>${rec.bestTime ? fmtTime(rec.bestTime) : ''}</span>`
+          : L.timeLimit
+            ? `${icon('clock')}<span>${fmtTime(L.timeLimit)}</span>`
+            : '<span>不限时</span>';
+      return `<button class="lcard ${unlocked ? '' : 'locked'} ${rec?.cleared ? 'cleared' : ''}" data-id="${L.id}" ${unlocked ? '' : 'disabled'}>
+        <span class="lc-tag">${L.tag}</span>
+        <span class="lc-name">${L.name}</span>
+        <span class="lc-meta">${meta}</span>
       </button>`;
     }).join('');
-    this._show(`<div class="ls-wrap">
-      <div class="ls-head"><button class="btn ghost" data-back>‹ 返回</button><h2>选择委托</h2><span></span></div>
-      <div class="ls-cards">${cards}</div>
-    </div>`, 'levels');
+    this._show(`<div class="home">
+      <div class="logo">胡闹<span>装修</span></div>
+      <div class="lcards">${cards}</div>
+      <button class="rbtn home-mute" data-mute aria-label="音效">${icon(save.data.muted ? 'mute' : 'sound')}</button>
+    </div>`, 'home-screen');
     this.el.querySelectorAll('.lcard[data-id]').forEach((b) => {
       b.onclick = () => {
         if (b.disabled) return;
+        sfx.unlock();
         sfx.play('click');
         onPick(b.dataset.id);
       };
     });
-    this.el.querySelector('[data-back]').onclick = () => {
-      sfx.play('click');
-      onBack();
-    };
-  }
-
-  briefing(game, onStart, onBack) {
-    const L = game.level;
-    game.state._playerPos = null;
-    this._show(`<div class="sheet bp brief">
-      <div class="sheet-head"><button class="btn ghost" data-back>‹ 选关</button><h2>${L.tag} · ${L.name}</h2>
-        <span class="limit">${L.timeLimit ? `⏱ 限时 ${fmtTime(L.timeLimit)}` : '教学：不计失败时间'}</span>
-        <button class="btn primary big" data-start>开始施工</button></div>
-      ${blueprintBody(game)}
-      <div class="brief-foot">操作：左侧摇杆移动 · 右侧大按钮交互（按住施工） · 场景空白处拖动可旋转查看，松手回到工作视角 · 图纸可随时打开（计时暂停）</div>
-    </div>`, 'brief');
-    requestAnimationFrame(() => drawBlueprintMap(this.el.querySelector('.bpcanvas'), L, game.state));
-    this.el.querySelector('[data-start]').onclick = () => {
-      sfx.unlock();
-      sfx.play('click');
-      onStart();
-    };
-    this.el.querySelector('[data-back]').onclick = () => {
-      sfx.play('click');
-      onBack();
+    this.el.querySelector('[data-mute]').onclick = (e) => {
+      const m = !save.data.muted;
+      onMute(m);
+      e.currentTarget.innerHTML = icon(m ? 'mute' : 'sound');
     };
   }
 
   results(r, game, h) {
-    const L = game.level;
-    const sc = r.score;
-    const bar = (v, max) => `<div class="bar"><i style="width:${(100 * v) / max}%"></i></div>`;
-    const next = nextLevelId(L.id);
+    const next = nextLevelId(game.level.id);
     const nextOk = next && h.isUnlocked(next);
-    const rec = r.rec.record;
-    const title = r.complete ? '委托完成，整屋焕新！' : '时间到，按真实进度结算';
-    const remaining = r.remaining.length
-      ? `<div class="res-rem"><b>剩余任务</b>${r.remaining.map((x) => `<span>${x.text}</span>`).join('')}</div>`
-      : '';
-    const hint = !r.complete ? `<div class="res-hint">💡 ${r.hint}</div>` : '';
-    const unlockMsg = r.rec.unlockedNext ? `<div class="res-unlock">🔓 已解锁下一单：${LEVELS.find((l) => l.id === r.rec.unlockedNext).name}</div>` : '';
-    this._show(`<div class="sheet results">
-      <div class="res-top">
-        <div><h2>${title}</h2><div class="res-stars">${starStr(r.stars)}</div></div>
-        <div class="res-total"><div class="num">${Math.floor(sc.total + 1e-9)}</div><div>总分</div></div>
-      </div>
-      <div class="res-grid">
-        <div class="bp-images res-img">
-          <figure><img src="${r.before}"/><figcaption>装修前</figcaption></figure>
-          <figure><img src="${r.after}"/><figcaption>装修后</figcaption></figure>
-        </div>
-        <div class="res-scores">
-          <div class="sr"><span>清运</span>${bar(sc.clean, SCORE.clean)}<b>${Math.floor(sc.clean + 1e-9)}/${SCORE.clean}</b></div>
-          <div class="sr"><span>整理</span>${bar(sc.arrange, SCORE.arrange)}<b>${Math.floor(sc.arrange + 1e-9)}/${SCORE.arrange}</b></div>
-          <div class="sr"><span>装修</span>${bar(sc.renovate, SCORE.deliver + SCORE.build)}<b>${Math.floor(sc.renovate + 1e-9)}/${SCORE.deliver + SCORE.build}</b></div>
-          <div class="sr sub"><span>· 材料交付</span>${bar(sc.deliver, SCORE.deliver)}<b>${Math.floor(sc.deliver + 1e-9)}/${SCORE.deliver}</b></div>
-          <div class="sr sub"><span>· 实际施工</span>${bar(sc.build, SCORE.build)}<b>${Math.floor(sc.build + 1e-9)}/${SCORE.build}</b></div>
-          <div class="res-meta">
-            <div>本次用时 <b>${fmtTime(r.elapsed)}</b>${r.complete && r.rec.isNewTime ? ' <em>新纪录</em>' : ''}</div>
-            <div>历史最好 ${starStr(rec.bestStars)} · 最高 ${Math.floor(rec.bestScore + 1e-9)} 分 · 三星最快 ${fmtTime(rec.bestTime)}</div>
-          </div>
-          ${remaining}${hint}${unlockMsg}
-        </div>
-      </div>
+    const ok = r.complete;
+    this._show(`<div class="sheet small result ${ok ? 'win' : 'lose'}">
+      <div class="res-badge">${icon(ok ? 'check' : 'clock')}</div>
+      <div class="res-title">${ok ? '完工！' : '时间到'}</div>
+      <div class="res-line">${icon('house')}<b>${Math.floor(r.progress * 100 + 1e-6)}%</b><span class="sep"></span>${icon('clock')}<b>${fmtTime(r.elapsed)}</b>${ok && r.rec.isNewTime ? '<em>最快</em>' : ''}</div>
+      ${!ok && r.hint ? `<div class="res-hint">${r.hint}</div>` : ''}
       <div class="res-btns">
-        <button class="btn" data-a="retry">重玩</button>
-        <button class="btn ghost" data-a="select">选关</button>
-        ${next ? `<button class="btn primary" data-a="next" ${nextOk ? '' : 'disabled'}>${nextOk ? '下一单 ›' : '二星解锁下一单'}</button>` : ''}
+        ${ok && next ? `<button class="btn primary big" data-a="next" ${nextOk ? '' : 'disabled'}>${icon('next')}<span>下一关</span></button>` : ''}
+        <button class="btn ${ok && next ? '' : 'primary big'}" data-a="retry">${icon('retry')}<span>重玩</span></button>
+        <button class="btn ghost" data-a="select">${icon('home')}<span>选关</span></button>
       </div>
     </div>`, 'res');
     this.el.querySelectorAll('[data-a]').forEach((b) => {

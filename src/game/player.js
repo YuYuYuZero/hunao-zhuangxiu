@@ -1,11 +1,11 @@
 // 角色移动、简化碰撞（圆 vs 轴对齐盒）与动画
-import { ROOM, DOOR, YARD, TRUCK, RACK, PLAYER, isWalkable, distToRect } from '../logic/constants.js';
+import { PLAYER, distToRect } from '../logic/constants.js';
 
 // 离 (x, z) 最近、角色能站下的空地：在可走区域内，且不碰任何碰撞体。找不到返回 null。
 // 新的碰撞体压在角色身上时（家具归位、瞬移到门口）用它挪人，不用 resolve 的“最小穿透方向”：
 // 家具贴墙时最小穿透方向正好穿墙，会把人推到屋外。
-export function nearestFreeSpot(x, z, r, colliders) {
-  const free = (px, pz) => isWalkable(px, pz) && colliders.every((b) => distToRect(b, px, pz) >= r + 0.02);
+export function nearestFreeSpot(x, z, r, colliders, walkable) {
+  const free = (px, pz) => walkable(px, pz) && colliders.every((b) => distToRect(b, px, pz) >= r + 0.02);
   if (free(x, z)) return { x, z };
   for (let d = 0.1; d <= 4.05; d += 0.1) {
     const n = Math.max(16, Math.round(d * 32));
@@ -19,27 +19,9 @@ export function nearestFreeSpot(x, z, r, colliders) {
   return null;
 }
 
-export function staticColliders() {
-  const t = 0.25;
-  const c = [];
-  // 房间四墙（右墙留门洞）
-  c.push({ x0: ROOM.x0 - t, x1: ROOM.x1 + t, z0: ROOM.z0 - t, z1: ROOM.z0 });
-  c.push({ x0: ROOM.x0 - t, x1: ROOM.x1 + t, z0: ROOM.z1, z1: ROOM.z1 + t });
-  c.push({ x0: ROOM.x0 - t, x1: ROOM.x0, z0: ROOM.z0 - t, z1: ROOM.z1 + t });
-  c.push({ x0: ROOM.x1, x1: ROOM.x1 + 0.2, z0: ROOM.z0 - t, z1: DOOR.z0 });
-  c.push({ x0: ROOM.x1, x1: ROOM.x1 + 0.2, z0: DOOR.z1, z1: ROOM.z1 + t });
-  // 院子围栏
-  c.push({ x0: ROOM.x1, x1: YARD.x1 + t, z0: YARD.z0 - t, z1: YARD.z0 });
-  c.push({ x0: ROOM.x1, x1: YARD.x1 + t, z0: YARD.z1, z1: YARD.z1 + t });
-  c.push({ x0: YARD.x1, x1: YARD.x1 + t, z0: YARD.z0 - t, z1: YARD.z1 + t });
-  // 回收车、材料架
-  c.push({ ...TRUCK });
-  c.push({ ...RACK });
-  return c;
-}
-
 export class Player {
-  constructor(spawn) {
+  constructor(spawn, walkable) {
+    this.walkable = walkable;
     this.x = spawn.x;
     this.z = spawn.z;
     this.facing = -Math.PI / 2; // 面朝屋内
@@ -71,12 +53,12 @@ export class Player {
     this.walkPhase += dt * (6 + 6 * mag);
     this.resolve(colliders);
     // 推挤把人推出了可走区域（穿墙、翻围栏）：回到这一步之前最近的空地
-    if (!isWalkable(this.x, this.z)) {
-      const spot = nearestFreeSpot(px, pz, this.r, colliders);
+    if (!this.walkable(this.x, this.z)) {
+      const spot = nearestFreeSpot(px, pz, this.r, colliders, this.walkable);
       if (spot) {
         this.x = spot.x;
         this.z = spot.z;
-      } else if (isWalkable(px, pz)) {
+      } else if (this.walkable(px, pz)) {
         this.x = px;
         this.z = pz;
       }
@@ -85,7 +67,7 @@ export class Player {
 
   // 被新出现的碰撞体压住时挪到最近的空地；返回是否站稳
   ejectFrom(colliders) {
-    const spot = nearestFreeSpot(this.x, this.z, this.r, colliders);
+    const spot = nearestFreeSpot(this.x, this.z, this.r, colliders, this.walkable);
     if (!spot) return false;
     this.x = spot.x;
     this.z = spot.z;
@@ -126,14 +108,14 @@ export class Player {
     this.facing += d * Math.min(1, dt * 14);
   }
 
-  // 角色动画：小碎步、搬运抬手、施工动作
-  animate(model, dt, { carrying, building, tool }) {
+  // 角色动画：小碎步、搬运抬手、施工动作、蘸漆
+  animate(model, dt, { carrying, building, tool, rollerLoaded, dipping }) {
     const u = model.userData;
     model.position.set(this.x, 0, this.z);
     model.rotation.y = this.facing;
     const ph = this.walkPhase;
     if (this.moving) {
-      const amp = carrying ? 0.35 : 0.6; // 搬大件小碎步
+      const amp = carrying ? 0.35 : 0.6; // 搬东西时小碎步
       const freq = carrying ? 1.6 : 1;
       u.legL.rotation.x = Math.sin(ph * freq) * amp;
       u.legR.rotation.x = -Math.sin(ph * freq) * amp;
@@ -143,30 +125,37 @@ export class Player {
       u.legR.rotation.x *= 0.7;
       u.body.position.y *= 0.7;
     }
-    u.roller.visible = building && tool === 'paint';
+    // 工具自动切换：刷墙/蘸漆/滚筒有漆时拿滚筒，铺地拿橡皮锤
+    u.roller.visible = !carrying && ((building && tool === 'paint') || dipping > 0 || (rollerLoaded && !building));
     u.mallet.visible = building && tool === 'tile';
+    u.armL.rotation.z = u.armR.rotation.z = 0;
+    u.body.rotation.x = 0;
     if (building) {
       this.buildAnim += dt;
       const s = Math.sin(this.buildAnim * (tool === 'paint' ? 9 : 14));
-      u.armR.rotation.x = -1.9 + s * 0.45;
-      u.armL.rotation.x = -1.2 + s * 0.2;
-      u.body.rotation.x = 0.08 + s * 0.03;
+      if (tool === 'paint') {
+        u.armR.rotation.x = -2.3 + s * 0.5;
+        u.armL.rotation.x = -1.4 + s * 0.2;
+      } else {
+        u.armR.rotation.x = -1.2 + s * 0.6;
+        u.armL.rotation.x = -0.9;
+        u.body.rotation.x = 0.35;
+      }
+    } else if (dipping > 0) {
+      u.armR.rotation.x = -0.6 - Math.sin((1 - dipping) * Math.PI) * 0.5;
+      u.armL.rotation.x = -0.3;
+      u.body.rotation.x = 0.25 * Math.sin((1 - dipping) * Math.PI);
     } else if (carrying === 'big') {
       u.armL.rotation.x = u.armR.rotation.x = -Math.PI * 0.95;
       u.armL.rotation.z = -0.15;
       u.armR.rotation.z = 0.15;
-      u.body.rotation.x = 0;
-    } else if (carrying === 'shoulder') {
-      u.armR.rotation.x = -Math.PI * 0.9;
-      u.armR.rotation.z = 0.25;
-      u.armL.rotation.x = this.moving ? -Math.sin(ph) * 0.5 : 0;
-      u.armL.rotation.z = 0;
-      u.body.rotation.x = 0;
+    } else if (carrying === 'front') {
+      u.armL.rotation.x = u.armR.rotation.x = -0.75;
+      u.armL.rotation.z = 0.25;
+      u.armR.rotation.z = -0.25;
     } else {
       u.armL.rotation.x = this.moving ? -Math.sin(ph) * 0.6 : u.armL.rotation.x * 0.8;
-      u.armR.rotation.x = this.moving ? Math.sin(ph) * 0.6 : u.armR.rotation.x * 0.8;
-      u.armL.rotation.z = u.armR.rotation.z = 0;
-      u.body.rotation.x = 0;
+      u.armR.rotation.x = this.moving ? Math.sin(ph) * 0.6 : rollerLoaded ? -0.25 : u.armR.rotation.x * 0.8;
     }
   }
 }

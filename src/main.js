@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { UI } from './ui/ui.js';
-import { LabelLayer } from './ui/labels.js';
+import { icon } from './ui/icons.js';
 import { Input } from './game/input.js';
 import { Game } from './game/game.js';
 import { Save } from './game/save.js';
 import { levelById } from './logic/levels.js';
 import { LevelState } from './logic/state.js';
+import { SPAWN } from './logic/constants.js';
 import { World } from './render/world.js';
 import { sfx } from './game/audio.js';
 
@@ -17,20 +18,19 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+// 自动化测试用：软件渲染环境下降低画质以加快帧率（不影响玩法与计时规则）
+if (new URLSearchParams(location.search).has('lowgfx')) {
+  renderer.setPixelRatio(0.6);
+  renderer.shadowMap.enabled = false;
+}
 
 const ui = new UI();
-const labels = new LabelLayer($('labels'));
 const save = new Save();
 sfx.setMuted(!!save.data.muted);
 if (new URLSearchParams(location.search).has('unlockall')) save.unlockAll();
+$('rotIcon').innerHTML = icon('retry');
 
-const input = new Input({
-  canvas,
-  joyZone: $('joyZone'),
-  joyBase: $('joyBase'),
-  joyKnob: $('joyKnob'),
-  actBtn: $('actBtn'),
-});
+const input = new Input({ canvas, joyZone: $('joyZone'), joyBase: $('joyBase'), joyKnob: $('joyKnob'), actBtn: $('actBtn') });
 
 let game = null;
 let showcase = null;
@@ -40,35 +40,33 @@ input.setHandlers({
   canView: () => (game ? game.canView() : false),
   onActDown: () => game && game.onActDown(),
   onActUp: () => game && game.onActUp(),
+  onAlt: () => game && game.onAlt(),
   onViewStart: () => (game ? game.onViewStart() : false),
   onViewDrag: (dx, dy) => game && game.onViewDrag(dx, dy),
   onViewEnd: () => game && game.onViewEnd(),
+  onTap: (x, y) => game && game.onTap(x, y),
   onKey: (code) => {
     if (!game || game.status !== 'playing') return false;
     if (code === 'KeyM' || code === 'Tab') {
-      if (game.panel) return true;
       game.openBlueprint();
       return true;
     }
     if (code === 'Escape' || code === 'KeyP') {
-      if (game.panel) {
-        game.closePanel();
-        return true;
-      }
-      game.openMenu();
+      if (game.panel) game.closePanel();
+      else game.openMenu();
       return true;
     }
     return false;
   },
 });
 
-// —— 标题背景：老客厅缓慢环绕 ——
+// —— 开始页背景：本作场景缓慢环绕 ——
 function makeShowcase() {
   const level = levelById('level3');
   const state = new LevelState(level);
-  const world = new World(level, state, null);
+  const world = new World(level, state);
   const cam = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.5, 200);
-  const dummy = { x: level.spawn.x, z: level.spawn.z, facing: -Math.PI / 2, moving: false, walkPhase: 0 };
+  const dummy = { x: SPAWN.x, z: SPAWN.z, facing: -Math.PI / 2, moving: false, walkPhase: 0 };
   world.player.position.set(dummy.x, 0, dummy.z);
   return { world, cam, t: 0, dummy };
 }
@@ -80,59 +78,49 @@ function disposeShowcase() {
   }
 }
 
+// 彻底清理上一局：输入、面板、图纸、菜单、延迟回调
 function disposeGame() {
+  input.reset();
   if (game) {
     game.dispose();
     game = null;
   }
   ui.hud.hide();
   ui.materialPanel.close();
-  $('blueprint').classList.add('hidden');
-  $('menu').classList.add('hidden');
+  ui.blueprint.close();
+  ui.menu.close();
 }
 
-function toTitle() {
+function toHome() {
   disposeGame();
   if (!showcase) showcase = makeShowcase();
-  ui.screens.title(() => toLevels(), save);
-}
-
-function toLevels() {
-  disposeGame();
-  if (!showcase) showcase = makeShowcase();
-  ui.screens.levelSelect(save, (id) => startLevel(id), () => toTitle());
+  ui.screens.home(save, (id) => startLevel(id), (m) => {
+    save.setMuted(m);
+    sfx.setMuted(m);
+  });
 }
 
 function startLevel(id) {
   disposeGame();
   disposeShowcase();
+  ui.screens.hide();
   const level = levelById(id);
-  game = new Game({ renderer, level, ui, labels, save });
+  game = new Game({ renderer, level, ui, save });
   game.input = input;
   game.onRestart = () => startLevel(id);
-  game.onExit = () => toLevels();
+  game.onExit = () => toHome();
   game.onSettled = (r) => {
     ui.hud.hide();
     ui.screens.results(r, game, {
       isUnlocked: (lid) => save.isUnlocked(lid),
       onRetry: () => startLevel(id),
-      onSelect: () => toLevels(),
+      onSelect: () => toHome(),
       onNext: (next) => startLevel(next),
     });
   };
   resize();
-  game.prepareImages();
-  labels.hideAll(true);
-  ui.screens.briefing(
-    game,
-    () => {
-      ui.screens.hide();
-      labels.hideAll(false);
-      game.begin();
-      if (orientationBlocked) game.pause.add('orientation');
-    },
-    () => toLevels()
-  );
+  game.showStart(() => toHome());
+  if (orientationBlocked) game.pause.add('orientation');
 }
 
 // —— 尺寸与横屏 ——
@@ -152,7 +140,7 @@ function resize() {
   const portrait = touch && h > w;
   orientationBlocked = portrait;
   $('rotate').classList.toggle('hidden', !portrait);
-  if (game && game.status === 'playing') {
+  if (game && game.status !== 'done') {
     if (portrait) {
       game.forceCameraHome();
       input.interruptWork();
@@ -179,10 +167,10 @@ function frame(now) {
   } else if (showcase) {
     const s = showcase;
     s.t += dt;
-    const target = new THREE.Vector3(-1, 0.5, 0);
-    const yaw = 0.35 + Math.sin(s.t * 0.12) * 0.5;
-    const pitch = 0.82;
-    const dist = 21;
+    const target = new THREE.Vector3(0.5, 0.3, 0.3);
+    const yaw = 0.2 + Math.sin(s.t * 0.12) * 0.45;
+    const pitch = 0.95;
+    const dist = 22;
     s.cam.position.set(target.x + Math.sin(yaw) * Math.cos(pitch) * dist, Math.sin(pitch) * dist, target.z + Math.cos(yaw) * Math.cos(pitch) * dist);
     s.cam.lookAt(target);
     s.world.update(dt, dt, s.cam, s.dummy);
@@ -191,15 +179,15 @@ function frame(now) {
 }
 
 resize();
-toTitle();
+toHome();
 requestAnimationFrame(frame);
 
-// 调试入口
+// 调试入口（自动化测试用）
 window.__hz = {
   get game() {
     return game;
   },
   startLevel,
   save,
-  toLevels,
+  toHome,
 };

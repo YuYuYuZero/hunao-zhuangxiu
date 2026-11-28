@@ -265,40 +265,6 @@ export function packageLabelTexture(styleId) {
   return t;
 }
 
-// 材料图标（DOM 用 dataURL）
-export function materialIconURL(styleId, size = 96) {
-  const key = `icon_${styleId}_${size}`;
-  if (cache.has(key)) return cache.get(key);
-  const s = MATERIAL_STYLES[styleId];
-  const c = canvas(size, size);
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = s.pkg;
-  roundRect(ctx, 2, 2, size - 4, size - 4, size * 0.18);
-  ctx.fill();
-  drawPattern(ctx, s.pattern, 2, size * 0.72, size - 4, size * 0.26, s.ink, s.color);
-  ctx.strokeStyle = s.ink;
-  ctx.lineWidth = size * 0.05;
-  roundRect(ctx, 2, 2, size - 4, size - 4, size * 0.18);
-  ctx.stroke();
-  drawIcon(ctx, s.icon, size / 2, size * 0.4, size * 0.28, s.ink);
-  const url = c.toDataURL();
-  cache.set(key, url);
-  return url;
-}
-
-// 纹样样本（DOM 用）
-export function patternSwatchURL(styleId, w = 120, h = 40) {
-  const key = `sw_${styleId}_${w}_${h}`;
-  if (cache.has(key)) return cache.get(key);
-  const s = MATERIAL_STYLES[styleId];
-  const c = canvas(w, h);
-  const ctx = c.getContext('2d');
-  drawPattern(ctx, s.pattern, 0, 0, w, h, s.ink, s.color);
-  const url = c.toDataURL();
-  cache.set(key, url);
-  return url;
-}
-
 export function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -355,40 +321,60 @@ export function oldWallTexture() {
 }
 
 // —— 旧地面：灰旧水泥＋水渍 ——
-export function oldFloorTexture() {
-  if (cache.has('oldfloor')) return cache.get('oldfloor');
+// 旧地面：按房间用途区分（旧木地板 / 旧水泥 / 旧瓷砖），统一偏灰暗、带污渍
+export function oldFloorTexture(kind = 'living') {
+  const key = 'oldfloor_' + kind;
+  if (cache.has(key)) return cache.get(key);
   const c = canvas(512, 512);
   const ctx = c.getContext('2d');
-  const R = rng(23);
-  ctx.fillStyle = '#9b958a';
-  ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 1800; i++) {
-    ctx.fillStyle = `rgba(${R() > 0.5 ? 255 : 0},${R() > 0.5 ? 255 : 0},${R() > 0.5 ? 255 : 0},0.05)`;
+  const R = rng(23 + kind.length);
+  if (kind === 'bed' || kind === 'kids' || kind === 'study') {
+    ctx.fillStyle = '#9c8a74';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let y = 0, row = 0; y < 512; y += 64, row++) {
+      for (let x = -(row % 2) * 96; x < 512; x += 192) {
+        const v = R();
+        ctx.fillStyle = `hsl(30, ${12 + v * 8}%, ${46 + v * 9}%)`;
+        ctx.fillRect(x + 2, y + 2, 188, 60);
+      }
+    }
+  } else if (kind === 'kitchen') {
+    for (let y = 0, r = 0; y < 512; y += 64, r++)
+      for (let x = 0, k = 0; x < 512; x += 64, k++) {
+        ctx.fillStyle = (r + k) % 2 ? '#a9a497' : '#c2bcae';
+        ctx.fillRect(x, y, 64, 64);
+      }
+  } else {
+    ctx.fillStyle = '#9b958a';
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = 'rgba(60,55,50,0.25)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i <= 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(0, i * 128);
+      ctx.lineTo(512, i * 128);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(i * 128, 0);
+      ctx.lineTo(i * 128, 512);
+      ctx.stroke();
+    }
+  }
+  for (let i = 0; i < 1200; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${0.03 + R() * 0.03})`;
     ctx.fillRect(R() * 512, R() * 512, 2 + R() * 3, 2 + R() * 3);
   }
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 12; i++) {
     const x = R() * 512;
     const y = R() * 512;
     const g = ctx.createRadialGradient(x, y, 4, x, y, 30 + R() * 50);
-    g.addColorStop(0, 'rgba(80,70,55,0.28)');
-    g.addColorStop(1, 'rgba(80,70,55,0)');
+    g.addColorStop(0, 'rgba(70,60,45,0.3)');
+    g.addColorStop(1, 'rgba(70,60,45,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 512, 512);
   }
-  ctx.strokeStyle = 'rgba(60,55,50,0.25)';
-  ctx.lineWidth = 2;
-  for (let i = 0; i <= 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(0, i * 128);
-    ctx.lineTo(512, i * 128);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(i * 128, 0);
-    ctx.lineTo(i * 128, 512);
-    ctx.stroke();
-  }
-  const t = toTexture(c, [3, 2.25]);
-  cache.set('oldfloor', t);
+  const t = toTexture(c, [1, 1]);
+  cache.set(key, t);
   return t;
 }
 
@@ -415,33 +401,14 @@ export function grassTexture() {
   const c = canvas(256, 256);
   const ctx = c.getContext('2d');
   const R = rng(9);
-  ctx.fillStyle = '#9ccf7c';
+  ctx.fillStyle = '#bfcfa8';
   ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 900; i++) {
-    ctx.fillStyle = R() > 0.5 ? 'rgba(110,170,80,0.5)' : 'rgba(180,225,140,0.45)';
+    ctx.fillStyle = R() > 0.5 ? 'rgba(150,175,120,0.4)' : 'rgba(215,228,190,0.4)';
     ctx.fillRect(R() * 256, R() * 256, 2, 4);
   }
   const t = toTexture(c, [14, 14]);
   cache.set('grass', t);
-  return t;
-}
-
-// —— 新墙漆（细微滚筒纹理） ——
-export function paintTexture(styleId) {
-  const key = 'paint_' + styleId;
-  if (cache.has(key)) return cache.get(key);
-  const s = MATERIAL_STYLES[styleId];
-  const c = canvas(128, 256);
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = s.color;
-  ctx.fillRect(0, 0, 128, 256);
-  const R = rng(3);
-  for (let i = 0; i < 40; i++) {
-    ctx.fillStyle = `rgba(255,255,255,${0.04 + R() * 0.05})`;
-    ctx.fillRect(R() * 128, 0, 6 + R() * 14, 256);
-  }
-  const t = toTexture(c);
-  cache.set(key, t);
   return t;
 }
 
@@ -510,41 +477,53 @@ export function floorTileTexture(styleId, w, h) {
 }
 
 // —— 地面标识：车尾斜纹、领料地垫 ——
+// 车尾投放区：黄黑斜纹 + 白底卡车图形（不用文字）
 export function hazardTexture() {
   if (cache.has('hazard')) return cache.get('hazard');
   const c = canvas(256, 256);
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#f2c21b';
   ctx.fillRect(0, 0, 256, 256);
-  ctx.fillStyle = '#2b2b2b';
+  ctx.fillStyle = '#3a3a3a';
   for (let i = -256; i < 512; i += 48) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
-    ctx.lineTo(i + 24, 0);
-    ctx.lineTo(i + 24 + 256, 256);
+    ctx.lineTo(i + 22, 0);
+    ctx.lineTo(i + 22 + 256, 256);
     ctx.lineTo(i + 256, 256);
     ctx.fill();
   }
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  roundRect(ctx, 48, 78, 160, 100, 20);
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  ctx.beginPath();
+  ctx.arc(128, 128, 64, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#2b2b2b';
-  ctx.font = 'bold 46px "PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('装车', 128, 128);
+  // 卡车剪影
+  ctx.fillStyle = '#3a3a3a';
+  roundRect(ctx, 76, 104, 66, 40, 5);
+  ctx.fill();
+  roundRect(ctx, 144, 114, 34, 30, 5);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(152, 119, 16, 10);
+  ctx.fillStyle = '#3a3a3a';
+  for (const x of [94, 160]) {
+    ctx.beginPath();
+    ctx.arc(x, 150, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
   const t = toTexture(c);
   cache.set('hazard', t);
   return t;
 }
 
+// 材料领取区：蓝色地垫 + 漆桶与地砖箱图形（不用文字）
 export function pickMatTexture() {
   if (cache.has('pickmat')) return cache.get('pickmat');
   const c = canvas(256, 256);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#2f80c8';
+  ctx.fillStyle = '#3d86c6';
   ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
   ctx.lineWidth = 3;
   for (let i = 0; i <= 256; i += 32) {
     ctx.beginPath();
@@ -560,69 +539,47 @@ export function pickMatTexture() {
   ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, 240, 240);
   ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  roundRect(ctx, 48, 78, 160, 100, 20);
+  ctx.beginPath();
+  ctx.arc(128, 128, 66, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#1d5d99';
-  ctx.font = 'bold 46px "PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('选料', 128, 128);
+  // 漆桶
+  ctx.fillStyle = '#2f6aa3';
+  roundRect(ctx, 86, 104, 40, 46, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#2f6aa3';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(106, 104, 16, Math.PI, 0);
+  ctx.stroke();
+  // 地砖箱
+  ctx.fillStyle = '#c58f58';
+  roundRect(ctx, 134, 116, 44, 34, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(134, 128);
+  ctx.lineTo(178, 128);
+  ctx.stroke();
   const t = toTexture(c);
   cache.set('pickmat', t);
   return t;
 }
 
-// 门口地垫：横跨门洞内外，绿底白色双向箭头（屋内 ⇄ 院子）+「门」字，任何机位下都能认出出入口
+// 门口地垫：纯图形
 export function doorMatTexture() {
   if (cache.has('doormat')) return cache.get('doormat');
-  const c = canvas(240, 400); // 宽对应 x（进出方向），高对应 z（门洞宽度）
+  const c = canvas(160, 256);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#35a853';
-  ctx.fillRect(0, 0, 240, 400);
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(10, 10, 220, 380);
-  ctx.fillStyle = '#ffffff';
-  const arrow = (y) => {
-    ctx.beginPath();
-    ctx.moveTo(28, y);
-    ctx.lineTo(72, y - 30);
-    ctx.lineTo(72, y - 12);
-    ctx.lineTo(168, y - 12);
-    ctx.lineTo(168, y - 30);
-    ctx.lineTo(212, y);
-    ctx.lineTo(168, y + 30);
-    ctx.lineTo(168, y + 12);
-    ctx.lineTo(72, y + 12);
-    ctx.lineTo(72, y + 30);
-    ctx.closePath();
-    ctx.fill();
-  };
-  arrow(92);
-  arrow(308);
-  ctx.font = 'bold 72px "PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('门', 120, 200);
+  ctx.fillStyle = '#b5734a';
+  ctx.fillRect(0, 0, 160, 256);
+  ctx.strokeStyle = '#d9a274';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 140, 236);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  for (let y = 24; y < 236; y += 14) ctx.fillRect(20, y, 120, 5);
   const t = toTexture(c);
   cache.set('doormat', t);
-  return t;
-}
-
-export function textTexture(text, { w = 512, h = 128, bg = '#ffffff', fg = '#333', font = 64 } = {}) {
-  const key = `txt_${text}_${w}_${h}_${bg}_${fg}_${font}`;
-  if (cache.has(key)) return cache.get(key);
-  const c = canvas(w, h);
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = fg;
-  ctx.font = `bold ${font}px "PingFang SC","Microsoft YaHei",sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + 2);
-  const t = toTexture(c);
-  cache.set(key, t);
   return t;
 }
 
@@ -672,5 +629,22 @@ export function frameArtTexture(seed, kids = false) {
   }
   const t = toTexture(c);
   cache.set(key, t);
+  return t;
+}
+
+// 新墙漆的滚筒纹理（白底，颜色由材质 color 决定，便于同一块墙切换颜色）
+export function paintStreakTexture() {
+  if (cache.has('streak')) return cache.get('streak');
+  const c = canvas(128, 256);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 128, 256);
+  const R = rng(3);
+  for (let i = 0; i < 36; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${0.025 + R() * 0.03})`;
+    ctx.fillRect(R() * 128, 0, 5 + R() * 12, 256);
+  }
+  const t = toTexture(c);
+  cache.set('streak', t);
   return t;
 }

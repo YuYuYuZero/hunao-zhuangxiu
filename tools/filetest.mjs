@@ -7,12 +7,12 @@ p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
 p.on('pageerror', (e) => errs.push('pageerror ' + e.message));
 await p.goto(url, { waitUntil: 'load' });
 await new Promise(r => setTimeout(r, 1500));
-const ok = await p.evaluate(() => !!window.__hz && !!document.querySelector('[data-start]'));
+const ok = await p.evaluate(() => !!window.__hz && !!document.querySelector('.lcard'));
 console.log('loaded game:', ok);
 if (ok) {
   await p.evaluate(() => window.__hz.startLevel('level3'));
   await new Promise(r => setTimeout(r, 1200));
-  await p.click('[data-start]');
+  await p.click('#blueprint [data-close]');
   await new Promise(r => setTimeout(r, 800));
   console.log('status:', await p.evaluate(() => window.__hz.game.status));
   if (process.argv[3]) await p.screenshot({ path: process.argv[3] });

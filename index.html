@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="screen-orientation" content="landscape" />
+    <meta name="x5-orientation" content="landscape" />
+    <title>胡闹装修</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%8F%A0%3C/text%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="c"></canvas>
+      <div id="labels"></div>
+
+      <div id="hud" class="hidden">
+        <div id="goals">
+          <div class="goals-head"><span>委托进度</span><button id="goalsToggle">收起</button></div>
+          <div id="goalsBody"></div>
+        </div>
+        <div id="timer">0:00</div>
+        <div id="topRight">
+          <button id="btnBlueprint" class="hbtn">📋 图纸</button>
+          <button id="btnPause" class="hbtn">⏸</button>
+        </div>
+        <div id="guide" class="hidden"></div>
+        <div id="toasts"></div>
+        <div id="banner" class="hidden"></div>
+        <div id="viewBadge" class="hidden">👀 查看中 · 计时暂停 · 松手回到工作视角</div>
+        <div id="joyZone">
+          <div id="joyBase"><div id="joyKnob"></div></div>
+          <div class="joy-hint">移动</div>
+        </div>
+        <button id="actBtn" class="mode-idle"><span id="actLabel">·</span></button>
+      </div>
+
+      <div id="matPanel" class="hidden"></div>
+      <div id="blueprint" class="overlay hidden"></div>
+      <div id="menu" class="overlay hidden"></div>
+      <div id="screen" class="overlay"></div>
+      <div id="rotate" class="hidden"><div>📱↻</div><p>请将手机横过来游玩</p></div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

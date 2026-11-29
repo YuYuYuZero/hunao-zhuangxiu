@@ -1,20 +1,29 @@
-// 3D 场景：连续住宅平面 + 门外回收车与材料架。表现完全由统一任务状态同步，默认画面不放任务文字与标记。
+// 3D 场景：玩具屋剖面风格的多房间住宅 + 门外回收车与材料架，悬浮在深蓝背景上的立体底座。
+// 表现完全由统一任务状态同步；光照随关卡时间在清晨/白天/黄昏/夜晚之间过渡。
 import * as THREE from 'three';
 import { WALL, EXT_DOOR, YARD, TRUCK, DROP_ZONE, RACK, PICK_ZONE, rectCenter } from '../logic/constants.js';
 import { furnitureFootprint } from '../logic/levels.js';
 import { MATERIAL_STYLES } from '../logic/materials.js';
 import {
-  oldWallTexture, oldFloorTexture, yardTexture, grassTexture, floorTileTexture, hazardTexture, pickMatTexture,
-  doorMatTexture, paintStreakTexture,
+  oldWallTexture, oldFloorTexture, yardTexture, floorTileTexture, hazardTexture, pickMatTexture, doorMatTexture, paintStreakTexture,
 } from './textures.js';
 import {
-  M, box, sphere, makePlayer, makeTrash, makeFurniture, makeMaterial, makeTruck, makeRack, makeDecor, makeRing,
-  thickDashedRect, makeFixture, makePallet, makeDoorFrame, makeWindow, makeTargetFrame,
+  M, box, makePlayer, makeTrash, makeFurniture, makeMaterial, makeTruck, makeRack, makeDecor, makeRing,
+  thickDashedRect, makeFixture, makePallet, makeDoorFrame, makeWindow, makeTargetFrame, makeMarker, makeAim,
 } from './models.js';
 
 const PAINT_Y0 = 0.12;
 const PAINT_H = WALL.h - PAINT_Y0 - 0.05;
 const PACK_H = { paint: 0.44, tile: 0.27 };
+
+// 光照关键帧：清晨 / 白天 / 黄昏 / 夜晚
+export const PHASES = {
+  dawn: { bg: '#2c2d50', sky: '#ffd6c4', ground: '#4d4160', hemi: 1.15, sun: '#ffb98c', sunI: 1.7, sunPos: [12, 6, 6], lamp: 0.25, glass: '#ffd2b0', glassI: 0.7, patch: 0.55 },
+  day: { bg: '#1f2643', sky: '#fff6e8', ground: '#b5a48c', hemi: 1.55, sun: '#fff0d8', sunI: 2.3, sunPos: [-6, 16, 9], lamp: 0, glass: '#e2f3ff', glassI: 0.65, patch: 0.45 },
+  dusk: { bg: '#2c2238', sky: '#ffb47e', ground: '#4b3a47', hemi: 1.0, sun: '#ff8d48', sunI: 2.0, sunPos: [-13, 5.5, 4], lamp: 0.6, glass: '#ffad6b', glassI: 0.8, patch: 0.65 },
+  night: { bg: '#0c1126', sky: '#55679e', ground: '#151828', hemi: 0.42, sun: '#8ea6ff', sunI: 0.42, sunPos: [-5, 14, -7], lamp: 1, glass: '#1e2d55', glassI: 0.35, patch: 0 },
+};
+export const PHASE_ORDER = ['dawn', 'day', 'dusk', 'night'];
 
 function easeOutBack(k) {
   const c1 = 1.70158;
@@ -23,6 +32,11 @@ function easeOutBack(k) {
 function easeInOut(k) {
   return k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
 }
+const _c1 = new THREE.Color();
+const _c2 = new THREE.Color();
+function lerpColor(a, b, k, out) {
+  return out.copy(_c1.set(a)).lerp(_c2.set(b), k);
+}
 
 export class World {
   constructor(level, state) {
@@ -30,21 +44,25 @@ export class World {
     this.state = state;
     this.L = state.L;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#e9e2d4');
+    this.scene.background = new THREE.Color(PHASES.day.bg);
     this.tweens = [];
     this.time = 0;
     this.views = { trash: new Map(), furniture: new Map(), material: new Map() };
+    this.markers = { trash: new Map(), furniture: new Map() };
     this.blockViews = new Map();
     this.cellViews = new Map();
     this.walls = [];
     this.decor = new Map();
     this.targetOutlines = new Map();
     this.pickables = [];
+    this.lampMeshes = [];
+    this.glassMats = [];
+    this.patches = [];
     this.cargoCount = 0;
     this.highlightObj = null;
 
     this._lights();
-    this._environment();
+    this._base();
     this._house();
     this._outside();
     this._surfaces();
@@ -56,67 +74,80 @@ export class World {
     this.scene.add(this.player);
 
     const h = this.L.house;
+    const t = WALL.t;
     this.boundsPoints = [];
-    for (const x of [h.x0 - WALL.t, YARD.x1]) for (const z of [h.z0 - WALL.t, h.z1 + WALL.t]) this.boundsPoints.push(new THREE.Vector3(x, 0, z));
-    this.boundsPoints.push(new THREE.Vector3(h.x0 - WALL.t, WALL.h, h.z0 - WALL.t));
-    this.boundsPoints.push(new THREE.Vector3(h.x1 + WALL.t, WALL.h, h.z0 - WALL.t));
+    for (const [x, z] of [[h.x0 - t, h.z0 - t], [h.x0 - t, h.z1 + t], [YARD.x1, YARD.z0], [YARD.x1, YARD.z1], [h.x1, YARD.z0], [h.x1, YARD.z1]]) this.boundsPoints.push(new THREE.Vector3(x, 0, z));
+    this.boundsPoints.push(new THREE.Vector3(h.x0 - t, WALL.h, h.z0 - t), new THREE.Vector3(h.x1 + t, WALL.h, h.z0 - t), new THREE.Vector3(h.x0 - t, WALL.h, h.z1));
     this.boundsPoints.push(new THREE.Vector3(TRUCK.x1, 1.9, TRUCK.z0));
-    this.center = new THREE.Vector3((h.x0 + YARD.x1) / 2, 0.4, (h.z0 + h.z1) / 2);
+    this.center = new THREE.Vector3((h.x0 + YARD.x1) / 2, 0.4, (Math.min(h.z0, YARD.z0) + Math.max(h.z1, YARD.z1)) / 2);
+    this.setDaylight(level.daylight ? level.daylight[0] : 'day', 0);
   }
 
   // ———————————————————— 搭建 ————————————————————
   _lights() {
-    this.hemi = new THREE.HemisphereLight('#fffaf0', '#b8a68c', 1.7);
+    this.hemi = new THREE.HemisphereLight('#fff6e8', '#b5a48c', 1.55);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight('#fff1dc', 2.1);
-    this.sun.position.set(4, 18, 9);
-    this.sun.target.position.set(1, 0, 0);
+    this.sun = new THREE.DirectionalLight('#fff0d8', 2.3);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
-    sc.left = -11;
-    sc.right = 11;
-    sc.top = 8;
-    sc.bottom = -8;
+    sc.left = -13;
+    sc.right = 13;
+    sc.top = 10;
+    sc.bottom = -10;
     sc.near = 1;
-    sc.far = 40;
+    sc.far = 60;
     this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.02;
+    this.sun.shadow.normalBias = 0.025;
     this.scene.add(this.sun, this.sun.target);
+    // 每个房间一盏室内灯（夜晚亮起；数量固定，避免切换着色器）
+    this.roomLights = this.L.rooms.map((r) => {
+      const l = new THREE.PointLight('#ffcf8f', 0, 9, 1.6);
+      l.position.set((r.inner.x0 + r.inner.x1) / 2, 2.1, (r.inner.z0 + r.inner.z1) / 2);
+      l.userData.warm = !!(r.done || r.task);
+      this.scene.add(l);
+      return l;
+    });
+    this.porchLight = new THREE.PointLight('#ffd49a', 0, 7, 1.6);
+    this.porchLight.position.set(this.L.house.x1 + 1.2, 2.2, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
+    this.scene.add(this.porchLight);
   }
 
-  _environment() {
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 1 }));
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.set(2, -0.02, 0);
-    grass.receiveShadow = true;
-    this.scene.add(grass);
-    // 外围小灌木：低存在感，放在画面边缘
-    const leaf = M('#9fbf86');
-    const leaf2 = M('#b3cc98');
+  // 立体底座：房屋与院子坐落在带木边的平台上，悬浮在深色背景里
+  _base() {
     const h = this.L.house;
-    const spots = [[h.x0 - 1.8, -5.6], [h.x0 + 2, -6.0], [0.5, -6.2], [5.5, -5.9], [9.5, -5.8], [h.x0 - 2.0, 1.5]];
-    spots.forEach(([x, z], i) => {
-      const b = new THREE.Group();
-      b.add(sphere(0.7, i % 2 ? leaf : leaf2, 0, 0.45, 0, 12));
-      b.add(sphere(0.5, i % 2 ? leaf2 : leaf, 0.55, 0.35, 0.2, 10));
-      b.position.set(x, 0, z);
-      this.scene.add(b);
-    });
+    const t = WALL.t;
+    const edge = M('#8a5a36', { r: 0.8 });
+    const stone = M('#8c877d', { r: 0.95 });
+    const top = M('#6f4a2e');
+    const hs = new THREE.Mesh(new THREE.BoxGeometry(h.x1 - h.x0 + 2 * t + 0.3, 0.45, h.z1 - h.z0 + 2 * t + 0.3), [edge, edge, top, edge, edge, edge]);
+    hs.position.set((h.x0 + h.x1) / 2, -0.23, (h.z0 + h.z1) / 2);
+    hs.receiveShadow = true;
+    this.scene.add(hs);
+    const ys = new THREE.Mesh(new THREE.BoxGeometry(YARD.x1 - h.x1 + 0.3, 0.38, YARD.z1 - YARD.z0 + 0.5), [stone, stone, top, stone, stone, stone]);
+    ys.position.set((h.x1 + YARD.x1) / 2 + 0.1, -0.2, (YARD.z0 + YARD.z1) / 2);
+    ys.receiveShadow = true;
+    this.scene.add(ys);
   }
 
   _house() {
     const L = this.L;
     const h = L.house;
     const t = WALL.t;
+    // 房间地面：旧地面按用途区分；已装修房间是新地板
     for (const r of L.rooms) {
       const w = r.inner.x1 - r.inner.x0;
       const d = r.inner.z1 - r.inner.z0;
-      const tex = oldFloorTexture(r.kind).clone();
-      tex.needsUpdate = true;
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(w / 4, d / 4);
-      const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+      let mat;
+      if (r.done?.floor) mat = new THREE.MeshStandardMaterial({ map: floorTileTexture(r.done.floor, w, d), roughness: 0.6 });
+      else {
+        const tex = oldFloorTexture(r.kind).clone();
+        tex.needsUpdate = true;
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(w / 4, d / 4);
+        mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
+      }
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
       floor.rotation.x = -Math.PI / 2;
       floor.position.set((r.inner.x0 + r.inner.x1) / 2, 0.002, (r.inner.z0 + r.inner.z1) / 2);
       floor.receiveShadow = true;
@@ -125,94 +156,105 @@ export class World {
       this.pickables.push(floor);
     }
     for (const d of L.doors) {
-      const g = new THREE.Mesh(new THREE.PlaneGeometry(t + 0.02, d.z1 - d.z0), M('#cdb79a'));
+      const g = new THREE.Mesh(new THREE.PlaneGeometry(d.x1 - d.x0, d.z1 - d.z0), M('#b98d5f'));
       g.rotation.x = -Math.PI / 2;
-      g.position.set(d.kind === 'ext' ? h.x1 + t / 2 : (d.x0 + d.x1) / 2, 0.003, (d.z0 + d.z1) / 2);
+      g.position.set((d.x0 + d.x1) / 2, 0.003, (d.z0 + d.z1) / 2);
       g.receiveShadow = true;
       this.scene.add(g);
     }
 
-    // 墙体：内侧旧墙面、外侧暖色外墙、顶部浅色压顶，体现厚度
-    const inner = (len) => {
-      const tex = oldWallTexture().clone();
-      tex.needsUpdate = true;
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(Math.max(0.3, len / 4), 1);
-      return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
-    };
-    const outer = M('#e7b796');
-    const cap = M('#f6ecdc', { r: 0.7 });
-    const base = M('#7a6550');
-    const groups = {};
-    const groupFor = (side) => {
-      if (!groups[side]) {
-        const group = new THREE.Group();
-        const deco = new THREE.Group();
-        this.scene.add(group, deco);
-        const tests = {
-          N: (c) => c.z < h.z0 - t,
-          S: (c) => c.z > h.z1 + t,
-          W: (c) => c.x < h.x0 - t,
-          E: (c) => c.x > h.x1 + t,
-          I: () => false,
-        };
-        groups[side] = { side, group, deco, test: tests[side], cut: 0 };
-        this.walls.push(groups[side]);
-      }
-      return groups[side];
+    // 墙体：每段独立材质，便于挡住角色时单独淡化
+    const tests = {
+      N: (c) => c.z < h.z0 - t,
+      S: (c) => c.z > h.z1 + t,
+      W: (c) => c.x < h.x0 - t,
+      E: (c) => c.x > h.x1 + t,
+      IX: () => false,
+      IZ: () => false,
     };
     for (const w of L.walls) {
       const sx = w.x1 - w.x0;
       const sz = w.z1 - w.z0;
-      const im = inner(Math.max(sx, sz));
-      // 面顺序：+x, -x, +y, -y, +z, -z
+      const len = Math.max(sx, sz);
+      const tex = oldWallTexture().clone();
+      tex.needsUpdate = true;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(Math.max(0.3, len / 4), 1);
+      const im = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
+      const outer = M('#c9a27a');
+      const cap = M('#f3e6cf', { r: 0.7 });
       let mats;
       if (w.side === 'N') mats = [cap, cap, cap, cap, im, outer];
       else if (w.side === 'S') mats = [cap, cap, cap, cap, outer, im];
       else if (w.side === 'W') mats = [im, outer, cap, cap, cap, cap];
       else if (w.side === 'E') mats = [outer, im, cap, cap, cap, cap];
-      else mats = [im, im, cap, cap, cap, cap];
+      else if (w.side === 'IX') mats = [im, im, cap, cap, cap, cap];
+      else mats = [cap, cap, cap, cap, im, im];
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, WALL.h, sz), mats);
       mesh.position.set((w.x0 + w.x1) / 2, WALL.h / 2, (w.z0 + w.z1) / 2);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      const g = groupFor(w.side);
-      g.group.add(mesh);
-      if (w.side === 'N') g.group.add(box(sx, 0.1, 0.03, base, mesh.position.x, 0.05, w.z1 + 0.015, false));
-      if (w.side === 'W') g.group.add(box(0.03, 0.1, sz, base, w.x1 + 0.015, 0.05, mesh.position.z, false));
-      if (w.side === 'I') {
-        g.group.add(box(0.03, 0.1, sz, base, w.x0 - 0.015, 0.05, mesh.position.z, false));
-        g.group.add(box(0.03, 0.1, sz, base, w.x1 + 0.015, 0.05, mesh.position.z, false));
-      }
+      const group = new THREE.Group();
+      const deco = new THREE.Group();
+      group.add(mesh);
+      // 踢脚线
+      const base = M('#6b4c33');
+      if (w.side === 'N' || w.side === 'IZ') group.add(box(sx, 0.1, 0.03, base, mesh.position.x, 0.05, w.z1 + 0.015, false));
+      if (w.side === 'W' || w.side === 'IX') group.add(box(0.03, 0.1, sz, base, w.x1 + 0.015, 0.05, mesh.position.z, false));
+      this.scene.add(group, deco);
+      this.walls.push({ ...w, group, deco, mesh, test: tests[w.side], cut: 0, fade: 1, fadeApplied: 1 });
     }
-    this.wallBySide = groups;
 
-    const ext = makeDoorFrame(EXT_DOOR.z1 - EXT_DOOR.z0, 'z', 2.25, t + 0.06);
-    ext.position.set(h.x1 + t / 2, 0, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
-    this.scene.add(ext);
-    this.extDoorFrame = ext;
-    for (const d of this.level.dividers) {
-      const f = makeDoorFrame(d.door.z1 - d.door.z0, 'z', 2.25, t + 0.06);
-      f.position.set(d.x, 0, (d.door.z0 + d.door.z1) / 2);
+    // 门框
+    for (const d of L.doors) {
+      const f = makeDoorFrame(d.a1 - d.a0, d.axis, 2.2, t + 0.06);
+      f.position.set(d.axis === 'x' ? d.at : (d.a0 + d.a1) / 2, 0, d.axis === 'x' ? (d.a0 + d.a1) / 2 : d.at);
       this.scene.add(f);
+      if (d.kind === 'ext') this.extDoorFrame = f;
     }
-    const mat = new THREE.Mesh(new THREE.PlaneGeometry(1.5, EXT_DOOR.z1 - EXT_DOOR.z0 - 0.3), new THREE.MeshStandardMaterial({ map: doorMatTexture(), roughness: 1 }));
+    const mat = new THREE.Mesh(new THREE.PlaneGeometry(1.4, EXT_DOOR.z1 - EXT_DOOR.z0 - 0.3), new THREE.MeshStandardMaterial({ map: doorMatTexture(), roughness: 1 }));
     mat.rotation.x = -Math.PI / 2;
-    mat.position.set(h.x1 + t / 2 + 0.55, 0.012, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
+    mat.position.set(h.x1 + t / 2 + 0.6, 0.012, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
     mat.receiveShadow = true;
     this.scene.add(mat);
 
-    for (const win of this.level.windows || []) {
-      const wv = makeWindow(win.w, 1.1);
-      wv.position.set(h.x0 + 0.012, 1.45, win.at);
-      groupFor('W').deco.add(wv);
+    // 窗（外墙内侧）+ 地面采光斑
+    for (const win of L.windows) {
+      const wv = makeWindow(win.w, 1.15);
+      const wall = this._wallAt(win.wall === 'W' ? 'x' : 'z', win.wall === 'W' ? h.x0 : h.z0, win.at);
+      if (win.wall === 'W') wv.position.set(h.x0 + 0.012, 1.45, win.at);
+      else {
+        wv.rotation.y = -Math.PI / 2;
+        wv.position.set(win.at, 1.45, h.z0 + 0.012);
+      }
+      (wall ? wall.deco : this.scene).add(wv);
+      this.glassMats.push(wv.userData.glass);
+      const patch = new THREE.Mesh(new THREE.PlaneGeometry(1.8, win.w * 1.25), new THREE.MeshBasicMaterial({ map: patchTexture(), color: '#ffe2b0', transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
+      patch.rotation.x = -Math.PI / 2;
+      if (win.wall === 'W') patch.position.set(h.x0 + 1.1, 0.02, win.at);
+      else {
+        patch.rotation.z = Math.PI / 2;
+        patch.position.set(win.at, 0.02, h.z0 + 1.1);
+      }
+      patch.renderOrder = 3;
+      this.scene.add(patch);
+      this.patches.push(patch);
     }
 
+    // 固定设施与已装修房间的陈设
     for (const f of L.fixtures) {
-      const g = makeFixture(f.kind);
+      const g = makeFixture(f.kind, f.def);
       g.position.set(f.x, 0, f.z);
-      g.rotation.y = f.rot;
+      g.rotation.y = f.rot || 0;
       this.scene.add(g);
+    }
+    for (const p of L.props) {
+      if (p.solid) {
+        const g = makeFixture(p.kind, p.def);
+        g.position.set(p.x, 0, p.z);
+        g.rotation.y = p.rot || 0;
+        this.scene.add(g);
+      } else this._placeDecor(p, null, true);
     }
 
     for (const p of L.pallets) {
@@ -222,6 +264,37 @@ export class World {
       this.scene.add(g);
       this.pickables.push(g);
     }
+  }
+
+  // 找到某个内墙面所在的墙体段
+  _wallAt(axis, at, a) {
+    for (const w of this.walls) {
+      if (axis === 'z') {
+        if ((Math.abs(w.z1 - at) < 0.02 || Math.abs((w.z0 + w.z1) / 2 + WALL.t / 2 - at) < 0.02) && a >= w.x0 - 0.01 && a <= w.x1 + 0.01) return w;
+      } else if ((Math.abs(w.x1 - at) < 0.02 || Math.abs((w.x0 + w.x1) / 2 + WALL.t / 2 - at) < 0.02) && a >= w.z0 - 0.01 && a <= w.z1 + 0.01) return w;
+    }
+    return null;
+  }
+
+  // 装饰物摆放：wall 'N' 表示挂在所在房间的北墙上
+  _placeDecor(d, roomId, visible) {
+    const it = makeDecor(d);
+    if (d.wall === 'N') {
+      const room = roomId ? this.L.rooms.find((r) => r.id === roomId) : this.L.rooms.find((r) => d.x >= r.inner.x0 && d.x <= r.inner.x1 && Math.abs(r.inner.z0 - this.L.house.z0) < 0.01);
+      const z = room ? room.inner.z0 : this.L.house.z0;
+      it.position.set(d.x, d.y, z + 0.03);
+      const wall = this._wallAt('z', z, d.x);
+      (wall ? wall.deco : this.scene).add(it);
+    } else {
+      it.position.set(d.x, d.y || 0, d.z);
+      if (d.rot !== undefined) it.rotation.y = d.rot;
+      this.scene.add(it);
+    }
+    it.traverse((o) => {
+      if (o.userData.lamp) this.lampMeshes.push(o);
+    });
+    it.visible = visible;
+    return it;
   }
 
   _outside() {
@@ -234,13 +307,26 @@ export class World {
     yard.position.set(yx0 + yw / 2, 0.002, (YARD.z0 + YARD.z1) / 2);
     yard.receiveShadow = true;
     this.scene.add(yard);
-    const fenceM = M('#fbf7ef');
+    // 木栅栏
+    const fenceM = M('#a57348');
+    const railM = M('#b8875a');
+    const post = (x, z) => this.scene.add(box(0.08, 0.62, 0.08, fenceM, x, 0.31, z));
     for (const z of [YARD.z0 - 0.1, YARD.z1 + 0.1]) {
-      this.scene.add(box(YARD.x1 - yx0, 0.06, 0.05, fenceM, (yx0 + YARD.x1) / 2, 0.45, z));
-      for (let x = yx0 + 0.3; x <= YARD.x1; x += 0.6) this.scene.add(box(0.07, 0.6, 0.06, fenceM, x, 0.3, z));
+      this.scene.add(box(YARD.x1 - yx0, 0.06, 0.05, railM, (yx0 + YARD.x1) / 2, 0.45, z));
+      for (let x = yx0 + 0.3; x <= YARD.x1; x += 0.7) post(x, z);
     }
-    this.scene.add(box(0.05, 0.06, yd + 0.2, fenceM, YARD.x1 + 0.1, 0.45, 0));
-    for (let z = YARD.z0; z <= YARD.z1; z += 0.6) this.scene.add(box(0.06, 0.6, 0.07, fenceM, YARD.x1 + 0.1, 0.3, z));
+    this.scene.add(box(0.05, 0.06, yd + 0.2, railM, YARD.x1 + 0.1, 0.45, 0));
+    for (let z = YARD.z0; z <= YARD.z1; z += 0.7) post(YARD.x1 + 0.1, z);
+    for (const f of this.L.yardFence) {
+      this.scene.add(box(0.05, 0.06, f.z1 - f.z0, railM, (f.x0 + f.x1) / 2, 0.45, (f.z0 + f.z1) / 2));
+      for (let z = f.z0; z <= f.z1; z += 0.7) post((f.x0 + f.x1) / 2, z);
+    }
+    // 院子里的盆栽
+    for (const [x, z] of [[YARD.x1 - 0.4, 0.2], [h.x1 + 0.7, YARD.z1 - 0.4]]) {
+      const p = makeDecor({ kind: 'plant' });
+      p.position.set(x, 0, z);
+      this.scene.add(p);
+    }
 
     this.truck = makeTruck(TRUCK.x1 - TRUCK.x0, TRUCK.z1 - TRUCK.z0);
     this.truck.position.set(TRUCK.x0, 0, (TRUCK.z0 + TRUCK.z1) / 2);
@@ -263,41 +349,65 @@ export class World {
     this.scene.add(this.rack);
     this.pickables.push(this.rack);
     const pz = PICK_ZONE;
-    const mat = new THREE.Mesh(new THREE.PlaneGeometry(pz.x1 - pz.x0, pz.z1 - pz.z0), new THREE.MeshStandardMaterial({ map: pickMatTexture(), roughness: 0.9 }));
-    mat.rotation.x = -Math.PI / 2;
-    mat.position.set((pz.x0 + pz.x1) / 2, 0.012, (pz.z0 + pz.z1) / 2);
-    mat.receiveShadow = true;
-    mat.userData.pick = { kind: 'rack' };
-    this.scene.add(mat);
-    this.pickables.push(mat);
+    const pm = new THREE.Mesh(new THREE.PlaneGeometry(pz.x1 - pz.x0, pz.z1 - pz.z0), new THREE.MeshStandardMaterial({ map: pickMatTexture(), roughness: 0.9 }));
+    pm.rotation.x = -Math.PI / 2;
+    pm.position.set((pz.x0 + pz.x1) / 2, 0.012, (pz.z0 + pz.z1) / 2);
+    pm.receiveShadow = true;
+    pm.userData.pick = { kind: 'rack' };
+    this.scene.add(pm);
+    this.pickables.push(pm);
+  }
+
+  // 墙块平面：北墙朝 +z，西墙朝 +x
+  _facePlane(s, b, offset, mat) {
+    const g = new THREE.PlaneGeometry(s.blockW + 0.004, PAINT_H);
+    g.translate(0, PAINT_H / 2, 0);
+    const m = new THREE.Mesh(g, mat);
+    if (s.axis === 'z') m.position.set(b.c, PAINT_Y0, s.at + offset);
+    else {
+      m.rotation.y = Math.PI / 2;
+      m.position.set(s.at + offset, PAINT_Y0, b.c);
+    }
+    m.receiveShadow = true;
+    return m;
   }
 
   _surfaces() {
     const streak = paintStreakTexture();
-    const wall = this.wallBySide.N;
     for (const s of this.state.surfaces) {
       for (const b of s.blocks) {
-        const mk = (dz) => {
-          const g = new THREE.PlaneGeometry(s.blockW + 0.004, PAINT_H);
-          g.translate(0, PAINT_H / 2, 0);
-          const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
-          m.position.set(b.cx, PAINT_Y0, s.z + dz);
-          m.receiveShadow = true;
-          m.visible = false;
-          wall.deco.add(m);
-          return m;
-        };
-        const base = mk(0.012);
-        const over = mk(0.018);
+        const wall = this._wallAt(s.axis, s.at, b.c);
+        const parent = wall ? wall.deco : this.scene;
+        const base = this._facePlane(s, b, 0.012, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
+        const over = this._facePlane(s, b, 0.018, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
+        base.visible = false;
+        over.visible = false;
+        parent.add(base, over);
         base.userData.pick = { kind: 'block', sid: s.id, i: b.i };
         this.pickables.push(base);
-        this.blockViews.set(`${s.id}:${b.i}`, { base, over, color: null });
+        this.blockViews.set(`${s.id}:${b.i}`, { base, over, color: null, wall });
       }
-      // 整面完成后补顶线
-      const trim = box(s.x1 - s.x0 + 0.06, 0.07, 0.05, M('#ffffff', { r: 0.5 }), (s.x0 + s.x1) / 2, PAINT_Y0 + PAINT_H + 0.01, s.z + 0.03, false);
+      // 整面刷好后补顶线
+      const trim = s.axis === 'z'
+        ? box(s.a1 - s.a0 + 0.04, 0.07, 0.05, M('#fbf5ea', { r: 0.5 }), (s.a0 + s.a1) / 2, PAINT_Y0 + PAINT_H + 0.01, s.at + 0.03, false)
+        : box(0.05, 0.07, s.a1 - s.a0 + 0.04, M('#fbf5ea', { r: 0.5 }), s.at + 0.03, PAINT_Y0 + PAINT_H + 0.01, (s.a0 + s.a1) / 2, false);
       trim.visible = false;
-      wall.deco.add(trim);
+      const wall = this._wallAt(s.axis, s.at, (s.a0 + s.a1) / 2);
+      (wall ? wall.deco : this.scene).add(trim);
       this.blockViews.set(`${s.id}:trim`, trim);
+    }
+    // 已装修房间的墙面（只做表现）
+    for (const s of this.L.decoFaces) {
+      const mat = new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: MATERIAL_STYLES[s.paint].color });
+      for (const b of s.blocks) {
+        const wall = this._wallAt(s.axis, s.at, b.c);
+        (wall ? wall.deco : this.scene).add(this._facePlane(s, b, 0.012, mat));
+      }
+      const trim = s.axis === 'z'
+        ? box(s.a1 - s.a0 + 0.04, 0.07, 0.05, M('#fbf5ea'), (s.a0 + s.a1) / 2, PAINT_Y0 + PAINT_H + 0.01, s.at + 0.03, false)
+        : box(0.05, 0.07, s.a1 - s.a0 + 0.04, M('#fbf5ea'), s.at + 0.03, PAINT_Y0 + PAINT_H + 0.01, (s.a0 + s.a1) / 2, false);
+      const wall = this._wallAt(s.axis, s.at, (s.a0 + s.a1) / 2);
+      (wall ? wall.deco : this.scene).add(trim);
     }
   }
 
@@ -335,6 +445,9 @@ export class World {
       this.scene.add(g);
       this.pickables.push(g);
       this.views.trash.set(t.id, g);
+      const mk = makeMarker('trash');
+      this.scene.add(mk);
+      this.markers.trash.set(t.id, mk);
     });
     for (const f of this.state.furniture) {
       const g = makeFurniture(f.kind, { covered: f.covered });
@@ -348,23 +461,12 @@ export class World {
       o.visible = false;
       this.scene.add(o);
       this.targetOutlines.set(f.id, o);
+      const mk = makeMarker('furniture');
+      this.scene.add(mk);
+      this.markers.furniture.set(f.id, mk);
     }
-    const h = this.L.house;
     for (const [room, list] of Object.entries(this.level.decor || {})) {
-      const items = list.map((d) => {
-        const it = makeDecor(d);
-        if (d.wall) {
-          it.position.set(d.x, d.y, h.z0 + 0.03);
-          this.wallBySide.N.deco.add(it);
-        } else {
-          it.position.set(d.x, d.y || 0, d.z);
-          if (d.rot !== undefined) it.rotation.y = d.rot;
-          this.scene.add(it);
-        }
-        it.visible = false;
-        return it;
-      });
-      this.decor.set(room, items);
+      this.decor.set(room, list.map((d) => this._placeDecor(d, room, false)));
     }
   }
 
@@ -389,6 +491,46 @@ export class World {
     this.ring.material.opacity = 0.55;
     this.ring.visible = false;
     this.scene.add(this.ring);
+    this.aim = makeAim();
+    this.aim.visible = false;
+    this.scene.add(this.aim);
+    this._ray = new THREE.Ray();
+    this._box = new THREE.Box3();
+    this._hit = new THREE.Vector3();
+  }
+
+  // ———————————————————— 昼夜光照 ————————————————————
+  // a、b 为相邻阶段名，k 为 0..1 的过渡比例
+  setDaylight(a, k = 0, b = a) {
+    const A = PHASES[a];
+    const B = PHASES[b];
+    const mix = (x, y) => x + (y - x) * k;
+    lerpColor(A.bg, B.bg, k, this.scene.background);
+    lerpColor(A.sky, B.sky, k, this.hemi.color);
+    lerpColor(A.ground, B.ground, k, this.hemi.groundColor);
+    this.hemi.intensity = mix(A.hemi, B.hemi) * (this._brighten || 1);
+    lerpColor(A.sun, B.sun, k, this.sun.color);
+    this.sun.intensity = mix(A.sunI, B.sunI) * (this._brighten || 1);
+    const c = this.center || new THREE.Vector3(1, 0, 0);
+    this.sun.position.set(c.x + mix(A.sunPos[0], B.sunPos[0]), mix(A.sunPos[1], B.sunPos[1]), c.z + mix(A.sunPos[2], B.sunPos[2]));
+    this.sun.target.position.set(c.x, 0, c.z);
+    const lamp = mix(A.lamp, B.lamp);
+    this.lampLevel = lamp;
+    for (const l of this.roomLights) l.intensity = lamp * (l.userData.warm ? 9 : 4);
+    this.porchLight.intensity = lamp * 6;
+    for (const m of this.lampMeshes) {
+      if (m.material.emissive) m.material.emissiveIntensity = 0.25 + lamp * 1.6;
+    }
+    for (const g of this.glassMats) {
+      lerpColor(A.glass, B.glass, k, g.emissive);
+      g.emissiveIntensity = mix(A.glassI, B.glassI);
+    }
+    const patch = mix(A.patch, B.patch);
+    for (const p of this.patches) {
+      p.visible = patch > 0.02;
+      p.material.opacity = patch;
+      p.material.color.copy(this.sun.color);
+    }
   }
 
   // ———————————————————— 反馈 ————————————————————
@@ -447,10 +589,15 @@ export class World {
     this.burst(new THREE.Vector3(x, 0.3, z), '#ffffff', 10, { speed: 1.4, up: 1.6, size: 0.05, life: 0.45 });
   }
 
+  fxLand(x, z) {
+    this.burst(new THREE.Vector3(x, 0.1, z), '#e8dcc4', 10, { speed: 1.8, up: 1.1, size: 0.06, life: 0.4 });
+  }
+
   fxBlockDone(sid, i, correct) {
     const s = this.state.surface(sid);
     const b = s.blocks[i];
-    this.burst(new THREE.Vector3(b.cx, 1.3, s.z + 0.15), MATERIAL_STYLES[b.color].color, correct ? 12 : 6, { speed: 1, up: 1.2, size: 0.06, life: 0.5 });
+    const p = s.axis === 'z' ? new THREE.Vector3(b.c, 1.3, s.at + 0.15) : new THREE.Vector3(s.at + 0.15, 1.3, b.c);
+    this.burst(p, MATERIAL_STYLES[b.color].color, correct ? 12 : 6, { speed: 1, up: 1.2, size: 0.06, life: 0.5 });
     const v = this.blockViews.get(`${sid}:${i}`);
     v.base.material.emissive.set('#ffffff');
     this.tween(0.3, (k) => (v.base.material.emissiveIntensity = 0.35 * (1 - k)), () => (v.base.material.emissiveIntensity = 0));
@@ -494,12 +641,7 @@ export class World {
   }
 
   fxAllComplete() {
-    const h0 = this.hemi.intensity;
-    const s0 = this.sun.intensity;
-    this.tween(1.0, (k) => {
-      this.hemi.intensity = h0 + 0.5 * k;
-      this.sun.intensity = s0 + 0.4 * k;
-    });
+    this.tween(1.0, (k) => (this._brighten = 1 + 0.25 * k));
   }
 
   fly(group, to, { dur = 0.3, arc = 0.7, rotTo = null, scaleTo = null, done } = {}) {
@@ -523,6 +665,41 @@ export class World {
       group.userData.flying = false;
       if (done) done();
     });
+  }
+
+  // 投掷：线性水平运动 + 抛物线高度 + 翻滚
+  throwFly(group, from, to, dur, peak, done) {
+    group.userData.flying = true;
+    const r0 = group.rotation.y;
+    this.tween(dur, (k) => {
+      group.position.set(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k + Math.sin(k * Math.PI) * peak, from.z + (to.z - from.z) * k);
+      group.rotation.y = r0 + k * 4;
+      group.rotation.x = Math.sin(k * Math.PI) * 0.6;
+    }, () => {
+      group.position.copy(to);
+      group.rotation.x = 0;
+      group.userData.flying = false;
+      if (done) done();
+    });
+  }
+
+  // 瞄准：points 为抛物线采样点，null 则隐藏
+  setAim(points, landing, ok = true) {
+    if (!points) {
+      this.aim.visible = false;
+      return;
+    }
+    this.aim.visible = true;
+    const { dots, ring, mat } = this.aim.userData;
+    dots.forEach((d, i) => {
+      const p = points[Math.min(points.length - 1, Math.round((i / (dots.length - 1)) * (points.length - 1)))];
+      d.position.copy(p);
+    });
+    ring.position.set(landing.x, 0.04, landing.z);
+    // 能落进车斗或托盘时落点圈变绿
+    mat.color.set('#ffffff');
+    ring.material.color.set(ok ? '#7fe0a0' : '#ffffff');
+    ring.scale.setScalar(ok ? 1.25 : 1);
   }
 
   // ———————————————————— 状态同步 ————————————————————
@@ -558,8 +735,12 @@ export class World {
 
   syncItems(player) {
     const st = this.state;
+    const bob = Math.sin(this.time * 2.4) * 0.05;
     for (const t of st.trash) {
       const g = this.views.trash.get(t.id);
+      const mk = this.markers.trash.get(t.id);
+      mk.visible = t.state === 'loose' && !g.userData.flying;
+      if (mk.visible) mk.position.set(t.x, 1.15 + bob, t.z);
       if (g.userData.flying) continue;
       if (t.state === 'loaded') g.visible = false;
       else if (t.state === 'held') {
@@ -574,6 +755,9 @@ export class World {
     }
     for (const f of st.furniture) {
       const g = this.views.furniture.get(f.id);
+      const mk = this.markers.furniture.get(f.id);
+      mk.visible = f.state === 'loose' && !g.userData.flying;
+      if (mk.visible) mk.position.set(f.x, 1.55 + bob, f.z);
       if (!f.covered && !g.userData.uncovered) {
         g.traverse((o) => {
           if (o.userData.isCover) o.visible = false;
@@ -665,22 +849,68 @@ export class World {
     }
   }
 
-  // 墙体按观察方向降成矮墙（保留厚度），回位时恢复
-  updateWalls(camPos, dt) {
+  // 前墙按观察方向降为矮墙；挡住角色的墙体淡化成半透明
+  updateWalls(camPos, dt, focus) {
+    let focusDist = 0;
+    if (focus) {
+      this._ray.origin.copy(camPos);
+      this._ray.direction.set(focus.x - camPos.x, 1.0 - camPos.y, focus.z - camPos.z);
+      focusDist = this._ray.direction.length();
+      this._ray.direction.normalize();
+    }
     for (const w of this.walls) {
       const want = w.test(camPos) ? 1 : 0;
       w.cut += (want - w.cut) * Math.min(1, dt * 12);
       if (Math.abs(w.cut - want) < 0.01) w.cut = want;
-      w.group.scale.y = 1 - 0.86 * w.cut;
+      const s = 1 - 0.84 * w.cut;
+      w.group.scale.y = s;
       w.deco.visible = w.cut < 0.35;
+      // 遮挡检测
+      let fadeWant = 1;
+      if (focus && w.cut < 0.5) {
+        this._box.min.set(w.x0, 0, w.z0);
+        this._box.max.set(w.x1, WALL.h, w.z1);
+        const hit = this._ray.intersectBox(this._box, this._hit);
+        if (hit && camPos.distanceTo(hit) < focusDist - 0.2) fadeWant = 0.22;
+      }
+      w.fade += (fadeWant - w.fade) * Math.min(1, dt * 10);
+      if (Math.abs(w.fade - w.fadeApplied) > 0.02 || (w.fade !== w.fadeApplied && Math.abs(w.fade - fadeWant) < 0.02)) {
+        if (Math.abs(w.fade - fadeWant) < 0.02) w.fade = fadeWant;
+        this._applyFade(w, w.fade);
+      }
     }
-    const e = this.wallBySide.E;
-    if (e) for (const c of this.extDoorFrame.children) if (c.userData.lintel) c.visible = e.cut < 0.35;
+    if (this.extDoorFrame) {
+      const e = this.walls.find((w) => w.side === 'E');
+      for (const c of this.extDoorFrame.children) if (c.userData.lintel) c.visible = !e || e.cut < 0.35;
+    }
+  }
+
+  _applyFade(w, f) {
+    w.fadeApplied = f;
+    const set = (o) => {
+      if (!o.isMesh) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (m.userData.baseOpacity === undefined) {
+          m.userData.baseOpacity = m.opacity;
+          m.userData.baseTransparent = m.transparent;
+        }
+        m.opacity = m.userData.baseOpacity * f;
+        m.transparent = f < 0.999 || m.userData.baseTransparent;
+        m.depthWrite = f > 0.999;
+      }
+    };
+    w.group.traverse(set);
+    w.deco.traverse(set);
   }
 
   snapWalls(camPos) {
-    for (const w of this.walls) w.cut = w.test(camPos) ? 1 : 0;
-    this.updateWalls(camPos, 0);
+    for (const w of this.walls) {
+      w.cut = w.test(camPos) ? 1 : 0;
+      w.fade = 1;
+      if (w.fadeApplied !== 1) this._applyFade(w, 1);
+    }
+    this.updateWalls(camPos, 0, null);
   }
 
   // 当前操作目标：墙块/地格用细框，物件用轻微提亮；无目标时不显示任何标记
@@ -694,9 +924,14 @@ export class World {
       const s = this.state.surface(t.block.sid);
       const b = s.blocks[t.block.i];
       this.frame.userData.setSize(s.blockW - 0.06, PAINT_H - 0.06, 0.045);
-      this.frame.rotation.set(0, 0, 0);
-      this.frame.position.set(b.cx, PAINT_Y0 + PAINT_H / 2, s.z + 0.03);
-      this.frame.visible = this.wallBySide.N.cut < 0.35;
+      if (s.axis === 'z') {
+        this.frame.rotation.set(0, 0, 0);
+        this.frame.position.set(b.c, PAINT_Y0 + PAINT_H / 2, s.at + 0.03);
+      } else {
+        this.frame.rotation.set(0, Math.PI / 2, 0);
+        this.frame.position.set(s.at + 0.03, PAINT_Y0 + PAINT_H / 2, b.c);
+      }
+      this.frame.visible = true;
     } else if (t.cell) {
       const f = this.state.floor(t.cell.fid);
       const c = f.cells[t.cell.i];
@@ -732,7 +967,6 @@ export class World {
     });
   }
 
-  // 家具落点只在搬运或查看该家具时显示
   showFurnitureTarget(fid) {
     for (const [id, o] of this.targetOutlines) o.visible = id === fid && this.state.furniture.find((f) => f.id === id).state !== 'placed';
   }
@@ -746,8 +980,10 @@ export class World {
       while (o && !o.userData.pick) o = o.parent;
       if (!o) continue;
       const kind = o.userData.pick.kind;
-      if (kind === 'block' && !this.wallBySide.N.deco.visible) continue;
-      if (kind !== 'block' && kind !== 'cell') {
+      if (kind === 'block') {
+        const v = this.blockViews.get(`${o.userData.pick.sid}:${o.userData.pick.i}`);
+        if (v.wall && !v.wall.deco.visible) continue;
+      } else if (kind !== 'cell') {
         let vis = true;
         for (let p = o; p; p = p.parent) if (!p.visible) vis = false;
         if (!vis) continue;
@@ -803,7 +1039,7 @@ export class World {
     pm.count = n;
     pm.instanceMatrix.needsUpdate = true;
     if (pm.instanceColor) pm.instanceColor.needsUpdate = true;
-    if (camera) this.updateWalls(camera.position, realDt);
+    if (camera) this.updateWalls(camera.position, realDt, player);
   }
 
   syncAllInstant(player) {
@@ -820,3 +1056,25 @@ export class World {
     });
   }
 }
+
+// 窗前地面采光斑（径向渐变）
+let _patch = null;
+function patchTexture() {
+  if (_patch) return _patch;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.6, 'rgba(255,255,255,0.35)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  // 窗棂影子
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(60, 0, 8, 128);
+  ctx.fillRect(0, 56, 128, 6);
+  _patch = new THREE.CanvasTexture(c);
+  return _patch;
+}
+

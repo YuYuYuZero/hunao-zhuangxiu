@@ -176,7 +176,7 @@ async function solveLevel(opts = {}) {
       rooms: s.rooms.map((r) => ({ id: r.id, inner: r.inner })),
       pallets: s.pallets.map((p) => ({ room: p.room, x: p.x, z: p.z })),
       trash: s.trash.map((t) => ({ id: t.id, room: t.room })),
-      surfaces: s.surfaces.map((x) => ({ id: x.id, room: x.room, paint: x.paint, z: x.z, blocks: x.blocks.length })),
+      surfaces: s.surfaces.map((x) => ({ id: x.id, room: x.room, paint: x.paint, blocks: x.blocks.length })),
       floors: s.floors.map((f) => ({ id: f.id, room: f.room, tile: f.tile, cells: f.cells.length })),
       furniture: s.furniture.map((f) => ({ id: f.id, room: f.room })),
     };
@@ -243,7 +243,8 @@ async function solveLevel(opts = {}) {
           const g = window.__hz.game;
           const sf = g.state.surface(sid);
           const b = sf.blocks.find((x) => !g.state.blockCorrect(sf, x));
-          return b ? { cx: b.cx } : null;
+          if (!b) return null;
+          return sf.axis === 'z' ? { x: b.c, z: sf.at + 0.75 } : { x: sf.at + 0.75, z: b.c };
         }, s.id);
         if (!left) break;
         const r = (await st()).roller;
@@ -259,7 +260,7 @@ async function solveLevel(opts = {}) {
           }
           await actAt([[bucket.x, bucket.z - 0.8], [bucket.x + 0.8, bucket.z], [bucket.x - 0.8, bucket.z], [bucket.x, bucket.z + 0.8]], (m) => m.type === 'dip' && m.id === bucket.id);
         }
-        await goNear(left.cx, s.z + 0.7);
+        await goNear(left.x, left.z);
         const t = await tgt();
         if (t.main?.type !== 'paint') throw new Error('paint target missing: ' + JSON.stringify(t));
         await holdUntil(() => false, 12000, guard === 0 ? 'painting-' + room.id : null);
@@ -288,10 +289,11 @@ if (scenario === 'screens') {
   // 点击查看：墙面、旧物、托盘
   const pts = await js(() => {
     const g = window.__hz.game;
-    const s = g.state.surfaces[1];
+    const s = g.state.surfaces[0];
     const t = g.state.trash[0];
+    const mid = (s.a0 + s.a1) / 2;
     return {
-      wall: g._screenOf((s.x0 + s.x1) / 2, 1.4, s.z + 0.05),
+      wall: s.axis === 'z' ? g._screenOf(mid, 1.4, s.at + 0.05) : g._screenOf(s.at + 0.05, 1.4, mid),
       trash: g._screenOf(t.x, 0.3, t.z),
       sofa: g._screenOf(g.state.furniture[1].x, 0.5, g.state.furniture[1].z),
     };
@@ -304,6 +306,70 @@ if (scenario === 'screens') {
   await page.mouse.click(Math.round(W * 0.5), Math.round(H * 0.95));
   await sleep(300);
   T('inspect hidden after blank tap', await js(() => document.getElementById('inspect').classList.contains('hidden')));
+}
+
+if (scenario === 'throw') {
+  // 长按蓄力投掷：旧物从车旁空地扔进车斗；材料扔到托盘上
+  await startLevel('level1');
+  await begin();
+  const t3 = await js(() => window.__hz.game.state.trash.find((x) => x.id === 't3'));
+  await actAt(around(t3.x, t3.z), (m) => m.type === 'pickTrash' && m.id === 't3');
+  // 站在离车尾约 3 米处，面朝车
+  await goNear(5.0, -0.2);
+  await go(5.0, -0.2);
+  await js(() => {
+    const g = window.__hz.game;
+    g.player.facing = Math.atan2(8.0 - g.player.x, -2.9 - g.player.z);
+  });
+  await page.keyboard.down('Space');
+  await sleep(700);
+  await shot('aiming');
+  await page.keyboard.up('Space');
+  await sleep(900);
+  T('trash after throw', JSON.stringify(await js(() => window.__hz.game.state.trash.find((x) => x.id === 't3').state)));
+  await shot('thrown');
+  // 短按仍是放下
+  const t4 = await js(() => window.__hz.game.state.trash.find((x) => x.id === 't4'));
+  await actAt(around(t4.x, t4.z), (m) => m.type === 'pickTrash' && m.id === 't4');
+  await tap();
+  T('short tap drops', JSON.stringify(await js(() => window.__hz.game.state.trash.find((x) => x.id === 't4').state)));
+  // 材料扔上托盘
+  await fetchMaterial('paint_warm');
+  const pal = await js(() => window.__hz.game.state.pallets.find((p) => p.room === 'living'));
+  await goNear(pal.x + 1.8, pal.z);
+  T('throw from', JSON.stringify(await js(() => [window.__hz.game.player.x.toFixed(2), window.__hz.game.player.z.toFixed(2)])));
+  await js((px, pz) => {
+    const g = window.__hz.game;
+    g.player.facing = Math.atan2(px - g.player.x, pz - g.player.z);
+  }, pal.x, pal.z);
+  // 像玩家一样看着落点：落点圈变绿（会落在托盘上）时松手
+  await page.keyboard.down('Space');
+  const t0 = Date.now();
+  while (Date.now() - t0 < 3000) {
+    const ok = await js(() => {
+      const g = window.__hz.game;
+      return !!(g.charge && g.charge.t >= 0.22 && g._throwPlan(g._throwPower(g.charge.t)).into);
+    });
+    if (ok) break;
+    await sleep(15);
+  }
+  await page.keyboard.up('Space');
+  await sleep(900);
+  T('material after throw', JSON.stringify(await js(() => window.__hz.game.state.materials.map((m) => m.state + ':' + (m.room || '')))));
+}
+
+if (scenario === 'phases') {
+  // 昼夜光影截图：仅用于查看表现（直接设置关卡已用时间）
+  await startLevel(LEVEL);
+  await begin();
+  const lim = await js(() => window.__hz.game.level.timeLimit || 100);
+  for (const f of [0, 0.5, 1]) {
+    await js((t) => {
+      window.__hz.game.elapsed = t;
+    }, lim * f);
+    await sleep(400);
+    await shot('t' + Math.round(f * 100));
+  }
 }
 
 if (scenario === 'solve') {
@@ -364,28 +430,44 @@ if (scenario === 'wrong') {
   await toPallet(pal);
   await dipFrom('paint_mint');
   T('roller', JSON.stringify((await st()).roller));
-  await goNear(0.0, -3.3);
+  const firstBlock = await js(() => {
+    const g = window.__hz.game;
+    const sf = g.state.surfaces.find((x) => x.room === 'living');
+    const b = sf.blocks[0];
+    return sf.axis === 'z' ? { x: b.c, z: sf.at + 0.75 } : { x: sf.at + 0.75, z: b.c };
+  });
+  await goNear(firstBlock.x, firstBlock.z);
   T('action', await action());
   await holdUntil(() => false, 8000);
   T('after wrong', JSON.stringify(await living()));
   await shot('wrong-color');
-  const wp = await js(() => window.__hz.game._screenOf(0.5, 1.4, -3.95));
+  const wp = await js(() => {
+    const g = window.__hz.game;
+    const sf = g.state.surfaces.find((x) => x.room === 'living');
+    const b = sf.blocks[0];
+    return sf.axis === 'z' ? g._screenOf(b.c, 1.4, sf.at + 0.02) : g._screenOf(sf.at + 0.02, 1.4, b.c);
+  });
   await page.mouse.click(Math.round(wp.x), Math.round(wp.y));
   await sleep(350);
   await shot('wrong-inspect');
   // 换正确颜色：换色时滚筒余漆倒掉，覆盖错色块后才计入完成
   await fetchMaterial('paint_warm');
   await toPallet(pal);
-  for (let k = 0; k < 4; k++) {
+  for (let k = 0; k < 12; k++) {
     const left = await living();
     if (left.wall.done === left.wall.total) break;
+    void 0;
     if (left.roller.units < 1 || left.roller.color !== 'paint_warm') await dipFrom('paint_warm');
     const b = await js(() => {
       const g = window.__hz.game;
-      const sf = g.state.surfaces.find((x) => x.room === 'living');
-      return sf.blocks.find((x) => !g.state.blockCorrect(sf, x)).cx;
+      for (const sf of g.state.surfaces.filter((x) => x.room === 'living')) {
+        const bb = sf.blocks.find((x) => !g.state.blockCorrect(sf, x));
+        if (bb) return sf.axis === 'z' ? { x: bb.c, z: sf.at + 0.75 } : { x: sf.at + 0.75, z: bb.c };
+      }
+      return null;
     });
-    await goNear(b, -3.3);
+    if (!b) break;
+    await goNear(b.x, b.z);
     await holdUntil(() => false, 8000);
   }
   T('after repaint', JSON.stringify(await living()));

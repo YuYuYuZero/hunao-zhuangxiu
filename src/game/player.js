@@ -32,25 +32,34 @@ export class Player {
     this.r = PLAYER.radius;
   }
 
-  move(dir, mag, dt, colliders) {
-    if (mag <= 0) {
+  move(dir, mag, dt, colliders, speedK = 1) {
+    // 速度平滑逼近目标：起步柔和、松手停得干脆
+    const tvx = dir.x * PLAYER.speed * mag * speedK;
+    const tvz = dir.z * PLAYER.speed * mag * speedK;
+    const rate = mag > 0 ? PLAYER.accel : PLAYER.decel;
+    const k = Math.min(1, rate * dt);
+    this.vx = (this.vx || 0) + (tvx - (this.vx || 0)) * k;
+    this.vz = (this.vz || 0) + (tvz - (this.vz || 0)) * k;
+    const sp = Math.hypot(this.vx, this.vz);
+    if (mag <= 0 && sp < 0.05) {
+      this.vx = this.vz = 0;
       this.moving = false;
       this.speedK = 0;
       return;
     }
-    const sp = PLAYER.speed * (0.35 + 0.65 * mag);
     const px = this.x;
     const pz = this.z;
-    this.x += dir.x * sp * dt;
-    this.z += dir.z * sp * dt;
-    // 平滑转向
-    const target = Math.atan2(dir.x, dir.z);
-    let d = target - this.facing;
-    d = Math.atan2(Math.sin(d), Math.cos(d));
-    this.facing += d * Math.min(1, dt * 16);
-    this.moving = true;
-    this.speedK = mag;
-    this.walkPhase += dt * (6 + 6 * mag);
+    this.x += this.vx * dt;
+    this.z += this.vz * dt;
+    if (mag > 0) {
+      const target = Math.atan2(dir.x, dir.z);
+      let d = target - this.facing;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.facing += d * Math.min(1, dt * PLAYER.turn);
+    }
+    this.moving = sp > 0.15;
+    this.speedK = sp / PLAYER.speed;
+    this.walkPhase += dt * (6 + 6 * this.speedK);
     this.resolve(colliders);
     // 推挤把人推出了可走区域（穿墙、翻围栏）：回到这一步之前最近的空地
     if (!this.walkable(this.x, this.z)) {
@@ -62,6 +71,7 @@ export class Player {
         this.x = px;
         this.z = pz;
       }
+      this.vx = this.vz = 0;
     }
   }
 

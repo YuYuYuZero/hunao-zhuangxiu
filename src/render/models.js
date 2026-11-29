@@ -5,6 +5,31 @@ import { MATERIAL_STYLES } from '../logic/materials.js';
 import { packageLabelTexture, frameArtTexture, rng, drawPattern } from './textures.js';
 import { FIXTURE_KINDS } from '../logic/levels.js';
 
+let _plaid = null;
+function plaidTexture() {
+  if (_plaid) return _plaid;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#5f7aa6';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = 'rgba(240,244,250,0.55)';
+  for (let i = 0; i < 128; i += 32) {
+    ctx.fillRect(i + 10, 0, 8, 128);
+    ctx.fillRect(0, i + 10, 128, 8);
+  }
+  ctx.fillStyle = 'rgba(30,45,80,0.35)';
+  for (let i = 0; i < 128; i += 32) {
+    ctx.fillRect(i + 24, 0, 4, 128);
+    ctx.fillRect(0, i + 24, 128, 4);
+  }
+  _plaid = new THREE.CanvasTexture(c);
+  _plaid.colorSpace = THREE.SRGBColorSpace;
+  _plaid.wrapS = _plaid.wrapT = THREE.RepeatWrapping;
+  _plaid.repeat.set(2, 2);
+  return _plaid;
+}
+
 export function M(color, opts = {}) {
   return new THREE.MeshStandardMaterial({
     color,
@@ -233,27 +258,36 @@ export function makeFurniture(kind, { covered = false } = {}) {
       break;
     }
     case 'sofa': {
-      const fabric = M('#d96f52');
-      const cushion = M('#e88a6c');
+      const fabric = M('#7f97b8');
+      const cushion = M('#90a8c8');
       g.add(box(w, 0.28, d, fabric, 0, 0.22, 0));
       g.add(box(w, 0.5, 0.24, fabric, 0, 0.55, -d / 2 + 0.12));
-      g.add(box(0.2, 0.32, d, fabric, -w / 2 + 0.1, 0.5, 0));
-      g.add(box(0.2, 0.32, d, fabric, w / 2 - 0.1, 0.5, 0));
-      for (const x of [-0.5, 0.5]) g.add(box(w / 2 - 0.25, 0.12, d - 0.3, cushion, x * (w / 2 - 0.2), 0.42, 0.1));
-      for (const x of [-w / 2 + 0.1, w / 2 - 0.1]) for (const z of [-d / 2 + 0.1, d / 2 - 0.1]) g.add(cyl(0.04, 0.03, 0.08, M('#4a3426'), x, 0.04, z, 8));
+      g.add(box(0.22, 0.34, d, fabric, -w / 2 + 0.11, 0.5, 0));
+      g.add(box(0.22, 0.34, d, fabric, w / 2 - 0.11, 0.5, 0));
+      for (const x of [-0.5, 0.5]) g.add(box(w / 2 - 0.27, 0.13, d - 0.3, cushion, x * (w / 2 - 0.2), 0.42, 0.1));
+      for (const x of [-w / 2 + 0.12, w / 2 - 0.12]) for (const z of [-d / 2 + 0.12, d / 2 - 0.12]) g.add(cyl(0.04, 0.03, 0.08, M('#5a3a26'), x, 0.04, z, 8));
       if (covered) {
-        const sheet = box(w + 0.12, 0.95, d + 0.12, M('#f4f6f8', { extra: { transparent: true, opacity: 0.72 } }), 0, 0.47, 0, false);
+        const sheet = box(w + 0.12, 0.95, d + 0.12, M('#f1ece2', { extra: { transparent: true, opacity: 0.78 } }), 0, 0.47, 0, false);
         sheet.userData.isCover = true;
         g.add(sheet);
       }
       break;
     }
     case 'bed': {
-      const wood = M('#b8875a');
-      g.add(box(w, 0.28, d, wood, 0, 0.14, 0));
-      g.add(box(w - 0.08, 0.2, d - 0.1, M('#f6f2ea'), 0, 0.38, 0.03));
-      g.add(box(w, 0.75, 0.08, wood, 0, 0.45, -d / 2 + 0.04));
-      g.add(box(w - 0.06, 0.06, d * 0.62, M('#7fa7d9'), 0, 0.5, d * 0.17));
+      const wood = M('#a8723f');
+      g.add(box(w, 0.26, d, wood, 0, 0.13, 0));
+      g.add(box(w - 0.08, 0.2, d - 0.12, M('#f7f1e6'), 0, 0.36, 0.03));
+      g.add(box(w, 0.85, 0.1, wood, 0, 0.5, -d / 2 + 0.05));
+      for (const x of [-w / 2 + 0.05, w / 2 - 0.05]) g.add(cyl(0.05, 0.05, 0.95, wood, x, 0.48, -d / 2 + 0.05, 10));
+      const blanket = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.07, d * 0.6), new THREE.MeshStandardMaterial({ map: plaidTexture(), roughness: 0.9 }));
+      blanket.position.set(0, 0.49, d * 0.18);
+      blanket.castShadow = true;
+      g.add(blanket);
+      for (const x of [-0.36, 0.36]) {
+        const p = box(0.62, 0.13, 0.32, M('#e8eef8'), x * (w / 1.6), 0.52, -d / 2 + 0.32);
+        p.rotation.x = -0.15;
+        g.add(p);
+      }
       break;
     }
     case 'desk': {
@@ -496,6 +530,7 @@ export function makeDecor(d) {
       g.add(arm);
       const shade = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.14, 14, 1, true), M('#ffd25a', { extra: { emissive: '#ffcc55', emissiveIntensity: 0.6, side: THREE.DoubleSide } }));
       shade.position.set(-0.05, 0.38, 0);
+      shade.userData.lamp = true;
       g.add(shade);
       break;
     }
@@ -506,6 +541,8 @@ export function makeDecor(d) {
       for (const x of [-0.18, 0.18]) for (const z of [-0.18, 0.18]) g.add(box(0.04, 0.45, 0.04, wood, x, 0.225, z));
       break;
     }
+    case 'armchairD':
+      return makeFixture('armchair');
     case 'books': {
       const cols = ['#e45b5b', '#4f8fe0', '#f2c140'];
       for (let i = 0; i < 3; i++) {
@@ -537,6 +574,7 @@ export function makeDecor(d) {
       g.add(cyl(0.02, 0.02, 1.5, M('#444'), 0, 0.77, 0, 8));
       const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.32, 18, 1, true), M('#fff1c8', { extra: { emissive: '#ffdd88', emissiveIntensity: 0.7, side: THREE.DoubleSide } }));
       shade.position.y = 1.55;
+      shade.userData.lamp = true;
       g.add(shade);
       break;
     }
@@ -615,8 +653,11 @@ export function thickDashedRect(w, h, color = '#ffffff', thick = 0.05, dash = 0.
 }
 
 // —— 固定设施（表达房间用途；不可搬） ——
-export function makeFixture(kind) {
-  const k = FIXTURE_KINDS[kind];
+export function makeFixture(kind, def = null) {
+  const k = def || FIXTURE_KINDS[kind];
+  // 已装修房间里的陈设复用家具模型
+  const asFurniture = { bedset: 'bed', sofaset: 'sofa', dining: 'table', bookshelf: 'shelf' }[kind];
+  if (asFurniture) return makeFurniture(asFurniture);
   const g = new THREE.Group();
   const { w, d, h } = k;
   switch (kind) {
@@ -640,7 +681,7 @@ export function makeFixture(kind) {
       break;
     }
     case 'fridge': {
-      g.add(box(w, h, d, M('#e8f1f6', { r: 0.4 }), 0, h / 2, 0));
+      g.add(box(w, h, d, M('#f3ead6', { r: 0.45 }), 0, h / 2, 0));
       g.add(box(w - 0.04, 0.02, 0.02, M('#b9c6cf'), 0, h * 0.62, d / 2 + 0.01, false));
       g.add(box(0.04, 0.4, 0.04, M('#9aa4ad', { m: 0.5 }), w / 2 - 0.12, h * 0.78, d / 2 + 0.03, false));
       g.add(box(0.04, 0.3, 0.04, M('#9aa4ad', { m: 0.5 }), w / 2 - 0.12, h * 0.45, d / 2 + 0.03, false));
@@ -657,6 +698,12 @@ export function makeFixture(kind) {
       g.add(box(w, 0.5, 0.18, f, 0, 0.6, -d / 2 + 0.09));
       g.add(box(0.14, 0.3, d, f, -w / 2 + 0.07, 0.5, 0));
       g.add(box(0.14, 0.3, d, f, w / 2 - 0.07, 0.5, 0));
+      break;
+    }
+    case 'oldcabinet': {
+      g.add(box(w, h, d, M('#8d7a62'), 0, h / 2, 0));
+      g.add(box(w - 0.1, h - 0.2, 0.02, M('#7a6650'), 0, h / 2, d / 2 + 0.01, false));
+      g.add(box(w * 0.5, 0.25, d * 0.7, M('#b98a55'), -0.1, h + 0.12, 0));
       break;
     }
     case 'toybox': {
@@ -680,29 +727,140 @@ export function makePallet() {
 }
 
 // —— 门框（门洞两侧立柱 + 门楣） ——
-export function makeDoorFrame(width, axis = 'z', h = 2.2, t = 0.3) {
+export function makeDoorFrame(width, axis = 'x', h = 2.2, t = 0.3) {
+  // axis 'x'：门在常量 x 的墙上（门洞沿 z）；axis 'z'：门在常量 z 的墙上（门洞沿 x）
   const g = new THREE.Group();
-  const m = M('#d98c4e');
-  if (axis === 'z') {
-    g.add(box(t, h, 0.08, m, 0, h / 2, -width / 2 - 0.04));
-    g.add(box(t, h, 0.08, m, 0, h / 2, width / 2 + 0.04));
-    const lintel = box(t, 0.1, width + 0.16, m, 0, h, 0);
-    lintel.userData.lintel = true;
-    g.add(lintel);
-  }
+  const m = M('#9a6a40');
+  g.add(box(t, h, 0.08, m, 0, h / 2, -width / 2 - 0.04));
+  g.add(box(t, h, 0.08, m, 0, h / 2, width / 2 + 0.04));
+  const lintel = box(t, 0.1, width + 0.16, m, 0, h, 0);
+  lintel.userData.lintel = true;
+  g.add(lintel);
+  if (axis === 'z') g.rotation.y = Math.PI / 2;
   return g;
 }
 
 // —— 窗（贴在内墙面，朝 +x） ——
 export function makeWindow(w = 1.4, h = 1.1) {
+  // 贴在墙面上，朝向 +x（西墙内侧）；北墙使用时外部旋转
   const g = new THREE.Group();
-  const fr = M('#ffffff');
-  g.add(box(0.02, h, w, M('#cfeaff', { r: 0.15, extra: { emissive: '#bfe3ff', emissiveIntensity: 0.5 } }), 0, 0, 0, false));
+  const fr = M('#a87644');
+  const glass = M('#cfeaff', { r: 0.15, extra: { emissive: '#dff2ff', emissiveIntensity: 0.6 } });
+  g.add(box(0.02, h, w, glass, 0, 0, 0, false));
   g.add(box(0.06, 0.08, w + 0.12, fr, 0.02, h / 2 + 0.04, 0, false));
-  g.add(box(0.1, 0.08, w + 0.12, fr, 0.04, -h / 2 - 0.04, 0, false));
+  g.add(box(0.14, 0.08, w + 0.2, fr, 0.06, -h / 2 - 0.04, 0, false));
   g.add(box(0.06, h, 0.08, fr, 0.02, 0, -w / 2 - 0.02, false));
   g.add(box(0.06, h, 0.08, fr, 0.02, 0, w / 2 + 0.02, false));
   g.add(box(0.05, h, 0.05, fr, 0.02, 0, 0, false));
+  g.add(box(0.05, 0.05, w, fr, 0.02, 0.1, 0, false));
+  const cur = M('#f6efe0');
+  for (const zs of [-1, 1]) {
+    const c = box(0.05, h + 0.35, 0.32, cur, 0.08, 0.05, zs * (w / 2 + 0.14), false);
+    g.add(c);
+  }
+  g.add(box(0.04, 0.04, w + 0.9, fr, 0.08, h / 2 + 0.24, 0, false));
+  g.userData.glass = glass;
+  return g;
+}
+
+// —— 任务小标记：要搬出去的旧物 / 要整理的家具 ——
+const _markerTex = {};
+export function markerTexture(kind) {
+  if (_markerTex[kind]) return _markerTex[kind];
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const ctx = c.getContext('2d');
+  const col = kind === 'trash' ? '#e2694f' : '#4f86c6';
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(48, 44, 38, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.arc(48, 44, 32, 0, Math.PI * 2);
+  ctx.fill();
+  // 小尖角指向下方
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(38, 78);
+  ctx.lineTo(58, 78);
+  ctx.lineTo(48, 92);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (kind === 'trash') {
+    // 垃圾桶 + 外出箭头
+    ctx.beginPath();
+    ctx.moveTo(32, 32);
+    ctx.lineTo(64, 32);
+    ctx.moveTo(42, 32);
+    ctx.lineTo(42, 26);
+    ctx.lineTo(54, 26);
+    ctx.lineTo(54, 32);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(35, 36);
+    ctx.lineTo(38, 62);
+    ctx.lineTo(58, 62);
+    ctx.lineTo(61, 36);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(44, 42);
+    ctx.lineTo(45, 56);
+    ctx.moveTo(52, 42);
+    ctx.lineTo(51, 56);
+    ctx.stroke();
+  } else {
+    // 沙发轮廓 + 归位勾
+    ctx.beginPath();
+    ctx.moveTo(30, 52);
+    ctx.lineTo(30, 40);
+    ctx.lineTo(66, 40);
+    ctx.lineTo(66, 52);
+    ctx.moveTo(26, 46);
+    ctx.lineTo(26, 58);
+    ctx.lineTo(70, 58);
+    ctx.lineTo(70, 46);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(38, 28);
+    ctx.lineTo(46, 34);
+    ctx.lineTo(60, 22);
+    ctx.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  _markerTex[kind] = t;
+  return t;
+}
+
+export function makeMarker(kind) {
+  // 屏幕空间固定大小，远近一致、不被墙挡住
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: markerTexture(kind), depthTest: false, transparent: true, sizeAttenuation: false }));
+  s.scale.set(0.042, 0.042, 1);
+  s.renderOrder = 20;
+  return s;
+}
+
+// —— 投掷瞄准：抛物线虚点 + 落点圈 ——
+export function makeAim() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85, depthWrite: false });
+  const dots = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), mat);
+    d.renderOrder = 15;
+    g.add(d);
+    dots.push(d);
+  }
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 28), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.renderOrder = 15;
+  g.add(ring);
+  g.userData = { dots, ring, mat };
   return g;
 }
 

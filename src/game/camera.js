@@ -99,7 +99,8 @@ export class CameraRig {
     this.fullTarget = target;
     // 人物（约 1.45 米）在屏幕上至少约 56px：矮屏自动拉近并平滑跟随
     const charPx = (1.45 * viewH) / (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
-    this.zoom = THREE.MathUtils.clamp(56 / charPx, 1, 1.6);
+    // 斜视角下整屋外接框四角留白较多，至少拉近 1.18 倍并平滑跟随
+    this.zoom = THREE.MathUtils.clamp(56 / charPx, 1.18, 1.7);
     this.work.dist = dist / this.zoom;
     if (this.state === 'work') this.cur = { ...this.work };
     else if (this.saved) this.saved = { ...this.work };
@@ -134,7 +135,7 @@ export class CameraRig {
       this._shift(desired, dist, ex, ey);
     }
     if (immediate) this.target.copy(desired);
-    else this.target.lerp(desired, 1 - Math.exp(-dt * 4.5));
+    else this.target.lerp(desired, 1 - Math.exp(-dt * 3.2));
     this.apply();
   }
 
@@ -147,8 +148,8 @@ export class CameraRig {
 
   drag(dx, dy) {
     if (this.state !== 'view') return;
-    this.cur.yaw -= dx * 0.0068;
-    this.cur.pitch = THREE.MathUtils.clamp(this.cur.pitch + dy * 0.0045, MIN_PITCH, MAX_PITCH);
+    this.cur.yaw -= dx * 0.0042;
+    this.cur.pitch = THREE.MathUtils.clamp(this.cur.pitch + dy * 0.003, MIN_PITCH, MAX_PITCH);
     this.apply();
   }
 

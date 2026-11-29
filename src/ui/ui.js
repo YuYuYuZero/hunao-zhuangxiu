@@ -83,6 +83,15 @@ export class Hud {
     if (this.progPct.textContent !== t) this.progPct.textContent = t;
   }
 
+  // 时段图标（清晨/白天/黄昏/夜晚），放在倒计时左侧
+  setPhase(name) {
+    if (name === this._phase) return;
+    this._phase = name;
+    const ic = { dawn: 'sunrise', day: 'sun', dusk: 'sunset', night: 'moon' }[name] || 'clock';
+    document.getElementById('timerIcon').innerHTML = icon(ic);
+    this.timerPill.dataset.phase = name;
+  }
+
   setPaused(p) {
     this.el.classList.toggle('paused', p);
   }

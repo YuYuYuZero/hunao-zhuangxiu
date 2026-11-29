@@ -10,7 +10,9 @@ export class LevelState {
   constructor(level, layout = buildLayout(level)) {
     this.level = level;
     this.L = layout;
-    this.rooms = layout.rooms.map((r) => ({ ...r, celebrated: false }));
+    this.allRooms = layout.rooms.map((r) => ({ ...r, celebrated: false }));
+    // 任务房间：本关需要装修的房间；其他房间不计进度
+    this.rooms = this.allRooms.filter((r) => r.task);
     this.surfaces = layout.surfaces.map((s) => ({
       ...s,
       blocks: s.blocks.map((b) => ({ ...b, color: null, prog: 0, progColor: null })),
@@ -31,7 +33,7 @@ export class LevelState {
 
   // —————————— 查询 ——————————
   room(id) {
-    return this.rooms.find((r) => r.id === id);
+    return this.allRooms.find((r) => r.id === id);
   }
   roomName(id) {
     return ROOM_KINDS[this.room(id).kind];

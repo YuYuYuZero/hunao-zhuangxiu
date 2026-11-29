@@ -6,8 +6,8 @@ const MOVE_KEYS = {
   KeyA: [-1, 0], ArrowLeft: [-1, 0],
   KeyD: [1, 0], ArrowRight: [1, 0],
 };
-const VIEW_THRESHOLD = 10; // px
-const JOY_RADIUS = 56;
+const VIEW_THRESHOLD = 14; // px
+const JOY_RADIUS = 66;
 
 export class Input {
   constructor({ canvas, joyZone, joyBase, joyKnob, actBtn }) {
@@ -158,7 +158,7 @@ export class Input {
     if (e.pointerId === this.act.id) {
       this.act.id = null;
       this.actBtn.classList.remove('pressed');
-      this.handlers.onActUp();
+      this.handlers.onActUp(!!cancel);
     }
     if (this.cam && e.pointerId === this.cam.id) {
       const c = this.cam;
@@ -224,12 +224,11 @@ export class Input {
       }
     }
     const d = Math.hypot(x, y);
-    if (d < 0.12) return { x: 0, y: 0, mag: 0 };
-    if (d > 1) {
-      x /= d;
-      y /= d;
-    }
-    return { x, y, mag: Math.min(1, d) };
+    const DEAD = 0.2;
+    if (d < DEAD) return { x: 0, y: 0, mag: 0 };
+    // 死区外按 1.6 次方曲线响应：小幅推杆更好控制
+    const m = Math.pow(Math.min(1, (Math.min(d, 1) - DEAD) / (1 - DEAD)), 1.6);
+    return { x: x / d, y: y / d, mag: Math.max(0.12, m) };
   }
 
   // 中断工作输入：保留物品与进度，需重新触摸/按键才能继续
@@ -242,12 +241,12 @@ export class Input {
       this.ignored.add(this.act.id);
       this.act.id = null;
       this.actBtn.classList.remove('pressed');
-      this.handlers.onActUp();
+      this.handlers.onActUp(true);
     }
     if (this.actKey) {
       this.actKey = false;
       this.actBtn.classList.remove('pressed');
-      this.handlers.onActUp();
+      this.handlers.onActUp(true);
     }
     for (const k of this.keys) this.stale.add(k);
   }

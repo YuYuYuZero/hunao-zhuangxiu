@@ -18,6 +18,8 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
 // 自动化测试用：软件渲染环境下降低画质以加快帧率（不影响玩法与计时规则）
 if (new URLSearchParams(location.search).has('lowgfx')) {
   renderer.setPixelRatio(0.6);
@@ -167,10 +169,15 @@ function frame(now) {
   } else if (showcase) {
     const s = showcase;
     s.t += dt;
-    const target = new THREE.Vector3(0.5, 0.3, 0.3);
-    const yaw = 0.2 + Math.sin(s.t * 0.12) * 0.45;
-    const pitch = 0.95;
-    const dist = 22;
+    const target = new THREE.Vector3(1.6, 0.3, 0.2);
+    const yaw = 0.62 + Math.sin(s.t * 0.1) * 0.35;
+    const pitch = 0.88;
+    const dist = 25;
+    // 开始页背景缓慢经历一天的光影
+    const phase = (s.t * 0.05) % 4;
+    const order = ['dawn', 'day', 'dusk', 'night'];
+    const i = Math.floor(phase);
+    s.world.setDaylight(order[i], phase - i, order[(i + 1) % 4]);
     s.cam.position.set(target.x + Math.sin(yaw) * Math.cos(pitch) * dist, Math.sin(pitch) * dist, target.z + Math.cos(yaw) * Math.cos(pitch) * dist);
     s.cam.lookAt(target);
     s.world.update(dt, dt, s.cam, s.dummy);

@@ -1,6 +1,8 @@
-// 关卡数据：连续住宅平面（房间以结构、地面、固定设施与家具辨识），施工目标按房间组织。
-// 可刷墙面只用朝向镜头的北墙，保证默认视角能看清每一块的颜色变化。
+// 关卡数据：一套住宅里有多个房间，本关只装修其中一部分（任务房间）；其他房间可能已装修好，也可能还是旧的。
+// 装修一个房间 = 房间内朝向镜头的两面墙（后墙与侧墙）整面刷完 + 配置的地面铺完 + 旧物清走 + 家具归位。
+// 墙面按长度自动分块（约 1.25 米一块，门洞、窗户、靠墙设施处留空）。
 const HALF_PI = Math.PI / 2;
+const PI = Math.PI;
 
 // 家具（可搬）占地：w 沿本地 x，d 沿本地 z（正面朝 +z）
 export const FURNITURE_KINDS = {
@@ -13,7 +15,7 @@ export const FURNITURE_KINDS = {
   table: { w: 1.4, d: 0.9, h: 0.75, name: '餐桌' },
 };
 
-// 固定设施（不可搬，用来表达房间用途）
+// 固定设施（不可搬，表达房间用途）。w 可在关卡里覆盖
 export const FIXTURE_KINDS = {
   wardrobe: { w: 1.4, d: 0.6, h: 2.0 },
   counter: { w: 3.6, d: 0.62, h: 0.9 },
@@ -21,6 +23,12 @@ export const FIXTURE_KINDS = {
   shoecab: { w: 1.0, d: 0.4, h: 0.9 },
   armchair: { w: 0.9, d: 0.85, h: 0.85 },
   toybox: { w: 0.9, d: 0.55, h: 0.5 },
+  oldcabinet: { w: 1.2, d: 0.5, h: 1.1 },
+  // 已装修房间里的陈设（不可搬，不计任务）
+  bedset: { w: 1.6, d: 2.1, h: 0.62 },
+  sofaset: { w: 2.3, d: 0.95, h: 0.9 },
+  dining: { w: 1.4, d: 0.9, h: 0.75 },
+  bookshelf: { w: 1.8, d: 0.45, h: 1.7 },
 };
 
 export const TRASH_KINDS = {
@@ -38,71 +46,85 @@ export const ROOM_KINDS = {
   kids: '儿童房',
   study: '书房',
   kitchen: '厨房',
+  entry: '玄关',
 };
+
+// 三居室模板：西侧大房间 A，东北 B，东南 C（入户）。A–C、B–C 有门，门开在墙的一端，保留整段墙面。
+const HOUSE3 = { x0: -6, x1: 4, z0: -4, z1: 4 };
+const WALLS3 = [
+  { x: -1, z0: -4, z1: 4, doors: [[2.4, 3.8]] },
+  { z: 0, x0: -1, x1: 4, doors: [[2.6, 3.8]] },
+];
+const R_A = { x0: -6, x1: -1, z0: -4, z1: 4 };
+const R_B = { x0: -1, x1: 4, z0: -4, z1: 0 };
+const R_C = { x0: -1, x1: 4, z0: 0, z1: 4 };
 
 export const LEVELS = [
   {
     id: 'tutorial',
     tag: '教学',
     name: '第一次出工',
-    commission: '新租客想把卧室那面墙刷亮，旧东西都不要了。',
+    commission: '新租客想把卧室刷亮，旧东西都不要了。',
     timeLimit: null,
     tutorial: true,
-    houseX0: -2,
-    dividers: [],
-    rooms: [{ id: 'bed', kind: 'bed' }],
-    surfaces: [{ room: 'bed', from: -1.5, to: 2.5, blocks: 4, paint: 'paint_warm' }],
-    floors: [],
-    pallets: [{ room: 'bed', x: 3.0, z: -2.6 }],
+    daylight: ['day'],
+    house: { x0: 0, x1: 4, z0: -0.5, z1: 4 },
+    walls: [],
+    windows: [],
+    rooms: [{ id: 'bed', kind: 'bed', rect: { x0: 0, x1: 4, z0: -0.5, z1: 4 }, task: { paint: 'paint_warm' } }],
+    pallets: [{ room: 'bed', x: 2.8, z: 0.9 }],
     trash: [
-      { id: 't1', room: 'bed', kind: 'boxes', x: -0.8, z: -3.0 },
-      { id: 't2', room: 'bed', kind: 'chair', x: 1.6, z: -2.9, rot: 0.5 },
+      { id: 't1', room: 'bed', kind: 'boxes', x: 1.1, z: 0.5 },
+      { id: 't2', room: 'bed', kind: 'chair', x: 2.4, z: 1.7, rot: 0.5 },
     ],
-    furniture: [{ id: 'f1', room: 'bed', kind: 'cabinet', start: { x: 0.0, z: 2.6, rot: 0 }, target: { x: 0.5, z: -3.685, rot: 0 } }],
-    fixtures: [{ kind: 'wardrobe', x: -1.68, z: 2.4, rot: HALF_PI }],
-    windows: [{ wall: 'W', at: -0.6, w: 1.4 }],
-    decor: { bed: [{ kind: 'frames', x: 0.5, y: 1.8, wall: true }, { kind: 'plant', x: 2.15, z: -3.65 }] },
+    furniture: [{ id: 'f1', room: 'bed', kind: 'cabinet', start: { x: 1.4, z: 3.0, rot: 0 }, target: { x: 2.0, z: -0.185, rot: 0 } }],
+    fixtures: [{ kind: 'wardrobe', x: 0.75, z: 3.68, rot: PI }],
+    props: [],
+    decor: { bed: [{ kind: 'frames', wall: 'N', x: 2.0, y: 1.75 }, { kind: 'plant', x: 3.55, z: -0.1 }, { kind: 'rug', x: 2.0, z: 1.6, round: true }] },
     rackStyles: ['paint_warm'],
   },
   {
     id: 'level1',
     tag: '第1关',
     name: '出租屋焕新',
-    commission: '小林租下这套小两居：卧室要薄荷绿，客厅要暖白。',
-    timeLimit: 170,
-    houseX0: -6,
-    dividers: [{ x: -1, door: { z0: 0.4, z1: 2.2 } }],
+    commission: '小林租下这套三居：卧室刷薄荷绿，客厅刷暖白；厨房上个月刚翻新过。',
+    timeLimit: 210,
+    daylight: ['day'],
+    house: HOUSE3,
+    walls: WALLS3,
+    windows: [{ wall: 'W', at: -0.2, w: 1.4 }],
     rooms: [
-      { id: 'bed', kind: 'bed' },
-      { id: 'living', kind: 'living' },
+      { id: 'bed', kind: 'bed', rect: R_A, task: { paint: 'paint_mint' } },
+      { id: 'kitchen', kind: 'kitchen', rect: R_B, task: null, done: { paint: 'paint_cream', floor: 'tile_marble' } },
+      { id: 'living', kind: 'living', rect: R_C, task: { paint: 'paint_warm' } },
     ],
-    surfaces: [
-      { room: 'bed', from: -5.6, to: -1.6, blocks: 4, paint: 'paint_mint' },
-      { room: 'living', from: -0.5, to: 3.5, blocks: 4, paint: 'paint_warm' },
-    ],
-    floors: [],
     pallets: [
-      { room: 'bed', x: -2.3, z: 3.3 },
-      { room: 'living', x: 2.9, z: -1.6 },
+      { room: 'bed', x: -4.0, z: 3.3 },
+      { room: 'living', x: 1.8, z: 1.45 },
     ],
     trash: [
-      { id: 't1', room: 'bed', kind: 'boxes', x: -5.0, z: -3.1 },
-      { id: 't2', room: 'bed', kind: 'chair', x: -2.3, z: -2.9, rot: 1.2 },
-      { id: 't3', room: 'living', kind: 'bags', x: 0.5, z: -3.0 },
-      { id: 't4', room: 'living', kind: 'oldtv', x: 2.7, z: -3.0, rot: 0.6 },
+      { id: 't1', room: 'bed', kind: 'boxes', x: -4.8, z: -2.8 },
+      { id: 't2', room: 'bed', kind: 'chair', x: -2.2, z: 0.6, rot: 1.2 },
+      { id: 't3', room: 'living', kind: 'bags', x: 0.2, z: 1.0 },
+      { id: 't4', room: 'living', kind: 'oldtv', x: 3.2, z: 1.0, rot: 0.6 },
     ],
     furniture: [
-      { id: 'f1', room: 'bed', kind: 'bed', start: { x: -3.7, z: 1.2, rot: HALF_PI }, target: { x: -3.6, z: -2.91, rot: 0 } },
-      { id: 'f2', room: 'living', kind: 'sofa', start: { x: 1.2, z: 1.0, rot: 0 }, target: { x: 1.5, z: 3.475, rot: Math.PI }, covered: true },
+      { id: 'f1', room: 'bed', kind: 'bed', start: { x: -3.4, z: 1.6, rot: HALF_PI }, target: { x: -3.6, z: -2.91, rot: 0 } },
+      { id: 'f2', room: 'living', kind: 'sofa', start: { x: 1.2, z: 2.7, rot: 0 }, target: { x: 1.2, z: 3.475, rot: PI }, covered: true },
     ],
     fixtures: [
-      { kind: 'wardrobe', x: -5.68, z: 2.5, rot: HALF_PI },
-      { kind: 'shoecab', x: 3.78, z: 3.2, rot: -HALF_PI },
+      { kind: 'wardrobe', x: -1.42, z: 1.0, rot: -HALF_PI },
+      { kind: 'counter', w: 2.4, x: 2.6, z: -3.67, rot: 0 },
+      { kind: 'fridge', x: -0.51, z: -3.4, rot: HALF_PI },
     ],
-    windows: [{ wall: 'W', at: -0.6, w: 1.5 }],
+    props: [
+      { kind: 'dining', x: 1.5, z: -1.7, rot: 0 },
+      { kind: 'plant', x: 3.5, z: -0.5 },
+      { kind: 'wallshelf', wall: 'N', x: 0.6, y: 1.7 },
+    ],
     decor: {
-      bed: [{ kind: 'frames', x: -3.6, y: 1.85, wall: true }, { kind: 'pillow', x: -3.6, z: -3.65 }, { kind: 'plant', x: -1.65, z: -3.6 }],
-      living: [{ kind: 'frames', x: 1.5, y: 1.85, wall: true }, { kind: 'rug', x: 1.5, z: 1.9 }, { kind: 'floorlamp', x: 0.0, z: 3.6 }],
+      bed: [{ kind: 'frames', wall: 'N', x: -3.6, y: 1.85 }, { kind: 'pillow', x: -3.6, z: -3.6 }, { kind: 'plant', x: -1.6, z: -3.5 }, { kind: 'rug', x: -3.6, z: -0.8 }],
+      living: [{ kind: 'frames', wall: 'N', x: 0.9, y: 1.75 }, { kind: 'rug', x: 1.2, z: 2.3, round: true }, { kind: 'floorlamp', x: -0.4, z: 3.5 }, { kind: 'plant', x: 3.5, z: 0.6 }],
     },
     rackStyles: ['paint_warm', 'paint_mint'],
   },
@@ -110,41 +132,40 @@ export const LEVELS = [
     id: 'level2',
     tag: '第2关',
     name: '孩子的书房',
-    commission: '孩子要上小学了：儿童房铺软木地、刷天空蓝，书房刷奶油黄。',
-    timeLimit: 290,
-    houseX0: -6,
-    dividers: [{ x: -1, door: { z0: 0.4, z1: 2.2 } }],
+    commission: '清晨开工：儿童房刷天空蓝、铺软木地，书房刷奶油黄。玄关先不动。',
+    timeLimit: 350,
+    daylight: ['dawn', 'day'],
+    house: HOUSE3,
+    walls: WALLS3,
+    windows: [{ wall: 'W', at: -0.2, w: 1.4 }],
     rooms: [
-      { id: 'kids', kind: 'kids' },
-      { id: 'study', kind: 'study' },
+      { id: 'kids', kind: 'kids', rect: R_A, task: { paint: 'paint_sky', floor: { tile: 'tile_cork', rect: { x0: -6, x1: -1.12, z0: -4, z1: 2.4 }, cols: 3, rows: 4 } } },
+      { id: 'study', kind: 'study', rect: R_B, task: { paint: 'paint_cream' } },
+      { id: 'entry', kind: 'entry', rect: R_C, task: null },
     ],
-    surfaces: [
-      { room: 'kids', from: -5.6, to: -1.6, blocks: 4, paint: 'paint_sky' },
-      { room: 'study', from: -0.5, to: 3.5, blocks: 4, paint: 'paint_cream' },
-    ],
-    floors: [{ room: 'kids', tile: 'tile_cork', rect: { x0: -6, x1: -1.12, z0: -4, z1: 2.6 }, cols: 3, rows: 4 }],
     pallets: [
-      { room: 'kids', x: -2.3, z: 3.35 },
-      { room: 'study', x: 2.9, z: -1.6 },
+      { room: 'kids', x: -3.6, z: 3.3 },
+      { room: 'study', x: 1.0, z: -1.2 },
     ],
     trash: [
       { id: 't1', room: 'kids', kind: 'roll', x: -4.4, z: -0.6, rot: 0.3 },
-      { id: 't2', room: 'kids', kind: 'rubble', x: -2.5, z: 1.4 },
-      { id: 't3', room: 'study', kind: 'boxes', x: 0.3, z: -3.0 },
-      { id: 't4', room: 'study', kind: 'bags', x: 2.9, z: 3.1 },
+      { id: 't2', room: 'kids', kind: 'rubble', x: -2.5, z: 1.2 },
+      { id: 't3', room: 'study', kind: 'boxes', x: 0.6, z: -2.9 },
+      { id: 't4', room: 'study', kind: 'bags', x: 3.0, z: -3.0 },
     ],
     furniture: [
-      { id: 'f1', room: 'kids', kind: 'desk', start: { x: 1.7, z: 2.9, rot: 0 }, target: { x: -3.6, z: -3.585, rot: 0 } },
-      { id: 'f2', room: 'study', kind: 'shelf', start: { x: 1.2, z: 0.2, rot: 0 }, target: { x: 1.5, z: -3.735, rot: 0 } },
+      { id: 'f1', room: 'kids', kind: 'desk', start: { x: 1.6, z: 1.4, rot: 0 }, target: { x: -3.6, z: -3.585, rot: 0 } },
+      { id: 'f2', room: 'study', kind: 'shelf', start: { x: 2.8, z: -1.9, rot: 0 }, target: { x: 1.5, z: -3.735, rot: 0 } },
     ],
     fixtures: [
-      { kind: 'toybox', x: -5.4, z: 3.4, rot: 0 },
-      { kind: 'armchair', x: 0.0, z: 3.3, rot: Math.PI },
+      { kind: 'toybox', x: -5.4, z: 3.5, rot: 0 },
+      { kind: 'oldcabinet', x: 1.4, z: 3.7, rot: PI },
+      { kind: 'shoecab', x: 3.78, z: 0.8, rot: -HALF_PI },
     ],
-    windows: [{ wall: 'W', at: -0.6, w: 1.5 }],
+    props: [],
     decor: {
-      kids: [{ kind: 'frames', x: -3.6, y: 1.85, wall: true, kids: true }, { kind: 'desklamp', x: -4.1, z: -3.75, y: 0.78 }, { kind: 'rug', x: -3.6, z: -0.6, round: true }, { kind: 'toys', x: -2.6, z: 0.9 }],
-      study: [{ kind: 'plant', x: 3.35, z: -3.6 }, { kind: 'books', x: 0.2, z: -3.7, y: 0 }],
+      kids: [{ kind: 'frames', wall: 'N', x: -3.6, y: 1.85, kids: true }, { kind: 'desklamp', x: -4.1, z: -3.75, y: 0.78 }, { kind: 'rug', x: -3.6, z: -0.6, round: true }, { kind: 'toys', x: -2.6, z: 0.9 }],
+      study: [{ kind: 'plant', x: 3.4, z: -3.5 }, { kind: 'armchairD', x: 3.0, z: -1.2, rot: -2.3 }, { kind: 'floorlamp', x: 3.6, z: -2.2 }],
     },
     rackStyles: ['paint_sky', 'paint_cream', 'tile_cork', 'tile_marble'],
   },
@@ -152,42 +173,47 @@ export const LEVELS = [
     id: 'level3',
     tag: '第3关',
     name: '老客厅翻新',
-    commission: '爸妈想保留原来的沙发：客厅刷暖白、铺木地板，厨房墙面刷灰蓝。',
-    timeLimit: 290,
-    houseX0: -6,
-    dividers: [{ x: -1, door: { z0: 0.4, z1: 2.2 } }],
+    commission: '傍晚开工：厨房刷灰蓝；客厅刷暖白、铺木地板，保留原来的沙发。卧室已经装好。',
+    timeLimit: 200,
+    daylight: ['dusk', 'night'],
+    house: HOUSE3,
+    walls: WALLS3,
+    windows: [{ wall: 'W', at: -0.2, w: 1.4 }],
     rooms: [
-      { id: 'kitchen', kind: 'kitchen' },
-      { id: 'living', kind: 'living' },
+      { id: 'bedroom', kind: 'bed', rect: R_A, task: null, done: { paint: 'paint_sky', floor: 'tile_wood' } },
+      { id: 'kitchen', kind: 'kitchen', rect: R_B, task: { paint: 'paint_greyblue' } },
+      { id: 'living', kind: 'living', rect: R_C, task: { paint: 'paint_warm', floor: { tile: 'tile_wood', rect: { x0: -0.88, x1: 4, z0: 0.12, z1: 2.9 }, cols: 3, rows: 2 } } },
     ],
-    surfaces: [
-      { room: 'kitchen', from: -5.3, to: -1.5, blocks: 4, paint: 'paint_greyblue' },
-      { room: 'living', from: -0.5, to: 3.5, blocks: 4, paint: 'paint_warm' },
-    ],
-    floors: [{ room: 'living', tile: 'tile_wood', rect: { x0: -0.88, x1: 4, z0: -4, z1: 2.6 }, cols: 3, rows: 4 }],
     pallets: [
-      { room: 'kitchen', x: -2.3, z: 3.3 },
-      { room: 'living', x: 3.0, z: 3.3 },
+      { room: 'kitchen', x: 3.0, z: -1.6 },
+      { room: 'living', x: 1.4, z: 3.45 },
     ],
     trash: [
-      { id: 't1', room: 'kitchen', kind: 'bags', x: -3.4, z: -2.6 },
-      { id: 't2', room: 'kitchen', kind: 'boxes', x: -4.0, z: 2.4 },
-      { id: 't3', room: 'living', kind: 'rubble', x: 0.5, z: -1.4 },
-      { id: 't4', room: 'living', kind: 'roll', x: 2.3, z: 0.5, rot: 0.3 },
+      { id: 't1', room: 'kitchen', kind: 'bags', x: 0.6, z: -2.6 },
+      { id: 't2', room: 'kitchen', kind: 'boxes', x: 1.8, z: -1.0 },
+      { id: 't3', room: 'living', kind: 'rubble', x: 0.0, z: 1.0 },
+      { id: 't4', room: 'living', kind: 'roll', x: 3.0, z: 0.9, rot: 0.3 },
     ],
     furniture: [
-      { id: 'f1', room: 'living', kind: 'tvcabinet', start: { x: 5.9, z: 3.2, rot: 0 }, target: { x: 1.5, z: -3.685, rot: 0 } },
-      { id: 'f2', room: 'living', kind: 'sofa', start: { x: 0.9, z: 3.35, rot: 0 }, target: { x: 1.5, z: 2.125, rot: Math.PI }, covered: true },
-      { id: 'f3', room: 'kitchen', kind: 'table', start: { x: -3.0, z: -0.9, rot: 0 }, target: { x: -3.5, z: 0.6, rot: 0 } },
+      { id: 'f1', room: 'living', kind: 'tvcabinet', start: { x: 6.0, z: 3.3, rot: 0 }, target: { x: 1.0, z: 0.425, rot: 0 } },
+      { id: 'f2', room: 'living', kind: 'sofa', start: { x: 1.6, z: 1.6, rot: 0 }, target: { x: 1.0, z: 2.4, rot: PI }, covered: true },
+      { id: 'f3', room: 'kitchen', kind: 'table', start: { x: 0.6, z: -0.9, rot: 0 }, target: { x: 1.4, z: -2.6, rot: 0 } },
     ],
     fixtures: [
-      { kind: 'counter', x: -5.67, z: -1.6, rot: HALF_PI },
-      { kind: 'fridge', x: -5.63, z: 1.2, rot: HALF_PI },
+      { kind: 'counter', w: 2.0, x: 2.8, z: -3.67, rot: 0 },
+      { kind: 'fridge', x: -0.51, z: -0.55, rot: HALF_PI },
     ],
-    windows: [],
+    props: [
+      { kind: 'bedset', x: -3.6, z: -2.91, rot: 0 },
+      { kind: 'bookshelf', x: -5.75, z: 2.4, rot: HALF_PI },
+      { kind: 'rug', x: -3.6, z: 0.2, round: true },
+      { kind: 'floorlamp', x: -1.6, z: -3.5 },
+      { kind: 'plant', x: -5.5, z: -3.5 },
+      { kind: 'frames', wall: 'N', x: -3.6, y: 1.9 },
+    ],
     decor: {
-      kitchen: [{ kind: 'plant', x: -1.7, z: -3.6 }, { kind: 'frames', x: -3.4, y: 1.9, wall: true }],
-      living: [{ kind: 'tv', x: 1.5, z: -3.75, y: 0.55 }, { kind: 'frames', x: 1.5, y: 2.05, wall: true }, { kind: 'cushions', x: 1.5, z: 2.125, rot: Math.PI }, { kind: 'floorlamp', x: 3.5, z: 2.1 }],
+      kitchen: [{ kind: 'plant', x: -0.5, z: -3.5 }, { kind: 'wallshelf', wall: 'N', x: 0.6, y: 1.7 }],
+      living: [{ kind: 'tv', x: 1.0, z: 0.35, y: 0.55 }, { kind: 'cushions', x: 1.0, z: 2.4, rot: PI }, { kind: 'floorlamp', x: 3.4, z: 3.3 }, { kind: 'plant', x: -0.4, z: 3.5 }],
     },
     rackStyles: ['paint_warm', 'paint_greyblue', 'tile_wood', 'tile_marble'],
   },

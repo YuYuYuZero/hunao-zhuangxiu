@@ -77,6 +77,10 @@ class Sfx {
         this.tone(320, 0.12, { type: 'triangle', vol: 0.3, slide: 620 });
         this.noise(0.08, { vol: 0.12, freq: 900 });
         break;
+      case 'throw':
+        this.noise(0.22, { vol: 0.18, freq: 900, q: 0.7, type: 'bandpass' });
+        this.tone(500, 0.18, { type: 'sine', vol: 0.08, slide: 260 });
+        break;
       case 'drop':
         this.tone(260, 0.12, { type: 'triangle', vol: 0.25, slide: 140 });
         break;

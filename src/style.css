@@ -24,7 +24,7 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: #e9e2d4;
+  background: #1f2643;
   font-family: var(--font);
   color: var(--ink);
   user-select: none;
@@ -117,6 +117,10 @@ button {
   min-width: 3.1em;
   text-align: center;
 }
+#timerPill[data-phase="dawn"] #timerIcon { color: #e8875a; }
+#timerPill[data-phase="day"] #timerIcon { color: #e0a024; }
+#timerPill[data-phase="dusk"] #timerIcon { color: #d9652f; }
+#timerPill[data-phase="night"] #timerIcon { color: #5b6fb8; }
 #timerPill.warn {
   background: #ffe3da;
   color: #b53d22;
@@ -744,7 +748,7 @@ button {
 
 /* —— 开始页 —— */
 #screen.home-screen {
-  background: linear-gradient(180deg, rgba(255, 248, 236, 0.1), rgba(50, 38, 25, 0.25));
+  background: linear-gradient(180deg, rgba(20, 24, 45, 0.05), rgba(20, 24, 45, 0.35));
 }
 .home {
   display: flex;

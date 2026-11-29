@@ -1,7 +1,7 @@
 // 单局会话：输入 → 目标判定 → 任务状态 → 表现与 HUD；计时、暂停嵌套与一次性结算。
 import * as THREE from 'three';
 import {
-  DROP_ZONE, PICK_ZONE, SPAWN, PAINT, TILE, RANGES, rectContains, expandRect, distToRect, rectsOverlap,
+  DROP_ZONE, PICK_ZONE, SPAWN, TRUCK, THROW, nearTruck, nearRack, PAINT, TILE, RANGES, rectContains, expandRect, distToRect, rectsOverlap,
 } from '../logic/constants.js';
 import { FURNITURE_KINDS, furnitureFootprint } from '../logic/levels.js';
 import { MATERIAL_STYLES } from '../logic/materials.js';
@@ -15,8 +15,9 @@ import { sfx } from './audio.js';
 import { icon } from '../ui/icons.js';
 import { fmtTime } from '../ui/ui.js';
 
-const WORK_YAW = 0.18;
-const WORK_PITCH = THREE.MathUtils.degToRad(56);
+// 玩具屋斜视角：从东南方向看，北墙与西墙都朝向镜头
+const WORK_YAW = 0.56;
+const WORK_PITCH = THREE.MathUtils.degToRad(52);
 const BUILD_CANCEL_MAG = 0.5; // 摇杆超过此幅度视为有效移动，中断施工
 const QUARTER = Math.PI / 2;
 
@@ -33,7 +34,7 @@ export class Game {
     this.pause = new PauseManager();
     this.world = new World(level, this.state);
     this.player = new Player(SPAWN, this.L.walkable);
-    this.camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.5, 200);
+    this.camera = new THREE.PerspectiveCamera(32, 16 / 9, 0.5, 200);
     this.camRig = new CameraRig(this.camera, this.world.center, { yaw: WORK_YAW, pitch: WORK_PITCH });
     this.camRig.onReturned = () => this.pause.remove('camera');
     this.held = null; // { kind: 'trash'|'material'|'furniture', id }
@@ -225,12 +226,26 @@ export class Game {
   onActDown() {
     if (!this.canWork()) return;
     sfx.unlock();
+    // 手里有东西：先进入蓄力，松开时按时长决定是普通动作还是投掷
+    if (this.held) {
+      this.charge = { t: 0 };
+      return;
+    }
     const t = this.target; // 按下确认目标
     if (t) this._doAction(t);
   }
 
-  onActUp() {
+  onActUp(cancel = false) {
     if (this.building) this.stopBuilding();
+    if (this.charge) {
+      const c = this.charge;
+      this.charge = null;
+      this.world.setAim(null);
+      if (cancel || !this.held || !this.canWork()) return;
+      const throwable = this.held.kind !== 'furniture';
+      if (c.t >= THROW.minHold && throwable) this.throwHeld(this._throwPower(c.t));
+      else if (this.target) this._doAction(this.target);
+    }
   }
 
   onAlt() {
@@ -262,6 +277,7 @@ export class Game {
       this._refreshHud();
     }
     if (this.camRig.isWork && this.status !== 'done') this.camRig.followTo(this.player, realDt);
+    this._updateDaylight();
 
     this.dipAnim = Math.max(0, this.dipAnim - simDt / 0.35);
     const rollerLoaded = this.state.roller.units > 0;
@@ -280,6 +296,23 @@ export class Game {
     this.renderer.render(this.world.scene, this.camera);
   }
 
+  // 关卡光照日程：如 ['dawn','day'] 表示随倒计时从清晨过渡到白天
+  daylightAt(elapsed) {
+    const seq = this.level.daylight || ['day'];
+    if (seq.length < 2 || !this.level.timeLimit) return { a: seq[0], b: seq[0], k: 0 };
+    const f = Math.max(0, Math.min(1, elapsed / this.level.timeLimit)) * (seq.length - 1);
+    const i = Math.min(seq.length - 2, Math.floor(f));
+    return { a: seq[i], b: seq[i + 1], k: f - i };
+  }
+  _updateDaylight() {
+    const d = this.daylightAt(this.elapsed);
+    const key = `${d.a}|${d.b}|${d.k.toFixed(3)}|${this.world._brighten || 1}`;
+    if (key === this._dayKey) return;
+    this._dayKey = key;
+    this.world.setDaylight(d.a, d.k, d.b);
+    this.ui.hud.setPhase(d.k < 0.5 ? d.a : d.b);
+  }
+
   _simulate(dt) {
     let mv = this.panel ? { x: 0, y: 0, mag: 0 } : this.input.moveVector();
     if (this._auto && !this.panel) mv = this._autoVector();
@@ -289,7 +322,15 @@ export class Game {
     }
     const dir = this.camRig.screenToWorld(mv.x, mv.y);
     const dl = Math.hypot(dir.x, dir.z) || 1;
-    this.player.move({ x: dir.x / dl, z: dir.z / dl }, mv.mag, dt, this.colliders);
+    // 蓄力投掷时可以转向瞄准，移动放慢
+    this.player.move({ x: dir.x / dl, z: dir.z / dl }, mv.mag, dt, this.colliders, this.charge ? 0.35 : 1);
+    if (this.charge) {
+      this.charge.t += dt;
+      if (this.charge.t >= THROW.minHold && this.held && this.held.kind !== 'furniture') {
+        const plan = this._throwPlan(this._throwPower(this.charge.t));
+        this.world.setAim(plan.arc, plan.land, plan.into !== null);
+      } else this.world.setAim(null);
+    }
     if (!this.L.walkable(this.player.x, this.player.z)) this.unstuck(true);
 
     if (this.building) this._buildTick(dt);
@@ -310,12 +351,18 @@ export class Game {
     if (!room) return [];
     const out = [];
     for (const s of st.surfaces) {
-      if (s.room !== room.id || P.z <= s.z) continue;
+      if (s.room !== room.id) continue;
+      // 北墙（常量 z）在角色北侧，西墙（常量 x）在角色西侧；不隔墙施工
+      const along = s.axis === 'z' ? P.x : P.z;
+      const across = s.axis === 'z' ? P.z - s.at : P.x - s.at;
+      if (across <= 0) continue;
       for (const b of s.blocks) {
         if (st.blockCorrect(s, b)) continue;
-        const d = Math.hypot(Math.max(b.x0 + 0.1 - P.x, 0, P.x - (b.x1 - 0.1)), P.z - s.z);
+        const d = Math.hypot(Math.max(b.a0 + 0.1 - along, 0, along - (b.a1 - 0.1)), across);
         if (d > PAINT.reach) continue;
-        out.push({ s, b, d, score: this._faceScore(d, b.cx, s.z) });
+        const tx = s.axis === 'z' ? b.c : s.at;
+        const tz = s.axis === 'z' ? s.at : b.c;
+        out.push({ s, b, d, score: this._faceScore(d, tx, tz) });
       }
     }
     return out.sort((a, b) => a.score - b.score);
@@ -343,7 +390,7 @@ export class Game {
     const st = this.state;
     if (kind === 'paint') {
       const c = this._paintCandidates().find((x) => st.blockPaintable(x.s, x.b));
-      return c ? { block: { sid: c.s.id, i: c.b.i }, x: c.b.cx, z: c.s.z } : null;
+      return c ? { block: { sid: c.s.id, i: c.b.i }, x: c.s.axis === 'z' ? c.b.c : c.s.at, z: c.s.axis === 'z' ? c.s.at : c.b.c } : null;
     }
     const c = this._cellCandidates().find((x) => !x.blocked);
     return c ? { cell: { fid: c.f.id, i: c.c.i }, x: c.c.cx, z: c.c.cz } : null;
@@ -489,13 +536,14 @@ export class Game {
   _computeTargets() {
     const st = this.state;
     const P = this.player;
-    const inDrop = rectContains(DROP_ZONE, P.x, P.z, 0.35);
-    const inPick = rectContains(PICK_ZONE, P.x, P.z, 0.35);
+    // 车边、车尾都能装车；材料架周围都能取料、退料
+    const inDrop = nearTruck(P.x, P.z);
+    const inPick = nearRack(P.x, P.z);
     if (this.held) {
       const k = this.held.kind;
       const drop = { type: 'drop', icon: 'down', label: '放下' };
       if (k === 'trash') {
-        if (inDrop) return { main: { type: 'loadTrash', icon: 'truck', label: '装车', ring: { x: 6.0, z: -2.9, r: 0.9 } }, alt: drop };
+        if (inDrop) return { main: { type: 'loadTrash', icon: 'truck', label: '装车', object: this.world.truck }, alt: drop };
         return { main: drop, alt: null };
       }
       if (k === 'material') {
@@ -580,7 +628,8 @@ export class Game {
     this.target = t;
     this.alt = alt;
     const hud = this.ui.hud;
-    if (this.building) hud.setAction({ icon: this.building === 'paint' ? 'roller' : 'trowel', label: this.building === 'paint' ? '刷墙中' : '铺地中', mode: 'holding' });
+    if (this.charge && this.charge.t >= THROW.minHold && this.held && this.held.kind !== 'furniture') hud.setAction({ icon: 'next', label: '投掷', mode: 'holding' });
+    else if (this.building) hud.setAction({ icon: this.building === 'paint' ? 'roller' : 'trowel', label: this.building === 'paint' ? '刷墙中' : '铺地中', mode: 'holding' });
     else if (t) hud.setAction({ icon: t.icon, label: t.label, mode: t.mode || (t.bad ? 'bad' : 'tap') });
     else hud.setAction({ icon: '', label: '', mode: 'idle' });
     hud.setAlt(alt && !this.building ? { icon: alt.icon, label: alt.label } : null);
@@ -706,6 +755,107 @@ export class Game {
         this.dropHeld();
         break;
     }
+  }
+
+  // ———————————————————— 投掷 ————————————————————
+  _throwPower(t) {
+    return Math.max(0, Math.min(1, (t - THROW.minHold) / (THROW.fullHold - THROW.minHold)));
+  }
+
+  // 沿朝向前进，碰到墙或设施就落在之前；旧物飞进车身算装车，材料落在托盘上算上托盘
+  _throwPlan(power) {
+    const P = this.player;
+    const kind = this.held.kind;
+    const dx = Math.sin(P.facing);
+    const dz = Math.cos(P.facing);
+    const dist = THROW.minDist + (THROW.maxDist - THROW.minDist) * power;
+    const blocked = (x, z) => !this.L.walkable(x, z) || this.colliders.some((c) => c !== TRUCK && rectContains(c, x, z, 0.05));
+    let land = { x: P.x + dx * 0.4, z: P.z + dz * 0.4 };
+    let into = null;
+    for (let d = 0.4; d <= dist + 1e-6; d += 0.08) {
+      const x = P.x + dx * d;
+      const z = P.z + dz * d;
+      // 飞向车身：碰到车就落进车斗
+      if (kind === 'trash' && rectContains(TRUCK, x, z, 0.2)) {
+        into = { truck: true };
+        land = { x, z };
+        break;
+      }
+      if (rectContains(TRUCK, x, z, 0.05)) break;
+      if (blocked(x, z)) break;
+      land = { x, z };
+    }
+    // 落点在车尾装车区也算装车
+    if (!into && kind === 'trash' && rectContains(DROP_ZONE, land.x, land.z, 0.1)) into = { truck: true };
+    if (!into && kind === 'material') {
+      const p = this.state.pallets.find((pp) => rectContains(pp.rect, land.x, land.z, 0.3) && this.state.palletFreeSlot(pp.room) >= 0);
+      if (p) into = { pallet: p.room };
+    }
+    // 抛物线采样（用于瞄准显示）
+    const arc = [];
+    const h0 = kind === 'material' ? 0.6 : 1.45;
+    const peak = 0.6 + 0.9 * power;
+    for (let i = 0; i <= 16; i++) {
+      const k = i / 16;
+      arc.push(new THREE.Vector3(P.x + (land.x - P.x) * k, h0 + (0.15 - h0) * k + Math.sin(k * Math.PI) * peak, P.z + (land.z - P.z) * k));
+    }
+    return { land, into, arc, peak, h0 };
+  }
+
+  throwHeld(power) {
+    if (!this.held) return;
+    const st = this.state;
+    const { kind, id } = this.held;
+    const plan = this._throwPlan(power);
+    const view = kind === 'trash' ? this.world.views.trash.get(id) : this.world.views.material.get(id);
+    const from = view ? view.position.clone() : new THREE.Vector3(this.player.x, plan.h0, this.player.z);
+    const dur = THROW.flight * (0.7 + 0.3 * power);
+    sfx.play('throw');
+    if (kind === 'trash' && plan.into?.truck) {
+      const tr = st.trash.find((x) => x.id === id);
+      st.loadTrash(id);
+      this.held = null;
+      this.world.throwFly(view, from, new THREE.Vector3(8.2, 1.1, -2.85), dur, plan.peak, () => {
+        view.visible = false;
+        this.world.fxTruckLoad(tr);
+        sfx.play('truck');
+      });
+      return;
+    }
+    if (kind === 'material' && plan.into?.pallet) {
+      st.putOnPallet(id, plan.into.pallet);
+      this.held = null;
+      const m = st.material(id);
+      this.world.throwFly(view, from, new THREE.Vector3(m.x, 0.14, m.z), dur, plan.peak, () => {
+        this.world.fxPalletDrop(plan.into.pallet);
+        sfx.play('tray');
+      });
+      return;
+    }
+    // 普通落地：落点附近找合法空地
+    let spot = null;
+    for (let r = 0; r <= 1.6 && !spot; r += 0.2) {
+      for (let i = 0; i < (r ? 12 : 1); i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const x = plan.land.x + Math.cos(a) * r;
+        const z = plan.land.z + Math.sin(a) * r;
+        if (this._dropValid(kind, id, x, z, 0)) {
+          spot = { x, z };
+          break;
+        }
+      }
+    }
+    if (!spot) {
+      this.dropHeld();
+      return;
+    }
+    if (kind === 'trash') st.dropTrash(id, spot.x, spot.z, this.player.facing);
+    else st.dropMaterial(id, spot.x, spot.z, this.player.facing);
+    this.held = null;
+    this.world.throwFly(view, from, new THREE.Vector3(spot.x, 0, spot.z), dur, plan.peak, () => {
+      this.world.fxLand(spot.x, spot.z);
+      sfx.play('drop');
+    });
   }
 
   _rebuildColliders() {
@@ -866,7 +1016,8 @@ export class Game {
     const k = hit.kind;
     if (k === 'block') {
       const s = st.surface(hit.sid);
-      return { kind: 'surface', id: s.id, anchor: { x: (s.x0 + s.x1) / 2, y: 2.2, z: s.z } };
+      const mid = (s.a0 + s.a1) / 2;
+      return { kind: 'surface', id: s.id, anchor: s.axis === 'z' ? { x: mid, y: 2.2, z: s.at } : { x: s.at, y: 2.2, z: mid } };
     }
     if (k === 'cell' || k === 'room') {
       const f = k === 'cell' ? st.floor(hit.fid) : st.floors.find((fl) => rectContains(fl.rect, hit.point.x, hit.point.z));
@@ -1014,9 +1165,9 @@ export class Game {
   planPath(tx, tz) {
     const step = 0.2;
     const x0 = this.L.house.x0 - 0.2;
-    const z0 = this.L.house.z0 - 0.2;
-    const nx = Math.ceil((10.8 - x0) / step);
-    const nz = Math.ceil((4.2 - z0) / step);
+    const z0 = Math.min(this.L.house.z0, this.L.yardRect.z0) - 0.2;
+    const nx = Math.ceil((this.L.yardRect.x1 + 0.2 - x0) / step);
+    const nz = Math.ceil((Math.max(this.L.house.z1, this.L.yardRect.z1) + 0.2 - z0) / step);
     const idx = (i, j) => j * nx + i;
     const free = new Uint8Array(nx * nz);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) free[idx(i, j)] = this.freeAt(x0 + i * step, z0 + j * step, 0.06) ? 1 : 0;
@@ -1110,6 +1261,8 @@ export class Game {
     this.world.showFurnitureTarget(null);
     this.ui.hud.setAction({ icon: '', label: '', mode: 'idle' });
     this.ui.hud.setAlt(null);
+    this.charge = null;
+    this.world.setAim(null);
     this.ui.hud.setRoller(this.state.roller, false);
     this.ui.hud.hint(null);
     this.ui.hud.hideInspect();

@@ -33,15 +33,18 @@ export function buildLayout(level) {
   const add = (side, r, extra = {}) => walls.push({ id: `${side}${walls.length}`, side, ...r, ...extra });
   add('N', { x0: house.x0 - t, x1: house.x1 + t, z0: house.z0 - t, z1: house.z0 }, { exterior: true });
   add('S', { x0: house.x0 - t, x1: house.x1 + t, z0: house.z1, z1: house.z1 + t }, { exterior: true });
-  add('W', { x0: house.x0 - t, x1: house.x0, z0: house.z0 - t, z1: house.z1 + t }, { exterior: true });
-  for (const [z0, z1] of subtract(house.z0 - t, house.z1 + t, [[EXT_DOOR.z0, EXT_DOOR.z1]])) add('E', { x0: house.x1, x1: house.x1 + t, z0, z1 }, { exterior: true });
+  add('W', { x0: house.x0 - t, x1: house.x0, z0: house.z0, z1: house.z1 }, { exterior: true });
+  for (const [z0, z1] of subtract(house.z0, house.z1, [[EXT_DOOR.z0, EXT_DOOR.z1]])) add('E', { x0: house.x1, x1: house.x1 + t, z0, z1 }, { exterior: true });
   doors.push({ kind: 'ext', axis: 'x', at: house.x1 + t / 2, a0: EXT_DOOR.z0, a1: EXT_DOOR.z1, x0: house.x1 - 0.2, x1: house.x1 + t + 0.2, z0: EXT_DOOR.z0, z1: EXT_DOOR.z1 });
   for (const w of level.walls || []) {
     if (w.x !== undefined) {
       for (const [z0, z1] of subtract(w.z0, w.z1, w.doors || [])) add('IX', { x0: w.x - t / 2, x1: w.x + t / 2, z0, z1 }, { line: w.x });
       for (const [a0, a1] of w.doors || []) doors.push({ kind: 'int', axis: 'x', at: w.x, a0, a1, x0: w.x - t / 2 - 0.2, x1: w.x + t / 2 + 0.2, z0: a0, z1: a1 });
     } else {
-      for (const [x0, x1] of subtract(w.x0, w.x1, w.doors || [])) add('IZ', { x0, x1, z0: w.z - t / 2, z1: w.z + t / 2 }, { line: w.z });
+      const crosses = (x) => (level.walls || []).some((o) => o.x !== undefined && Math.abs(o.x - x) < EPS && o.z0 <= w.z && o.z1 >= w.z);
+      const x0 = crosses(w.x0) ? w.x0 + t / 2 : w.x0;
+      const x1 = crosses(w.x1) ? w.x1 - t / 2 : w.x1;
+      for (const [a, b] of subtract(x0, x1, w.doors || [])) add('IZ', { x0: a, x1: b, z0: w.z - t / 2, z1: w.z + t / 2 }, { line: w.z });
       for (const [a0, a1] of w.doors || []) doors.push({ kind: 'int', axis: 'z', at: w.z, a0, a1, x0: a0, x1: a1, z0: w.z - t / 2 - 0.2, z1: w.z + t / 2 + 0.2 });
     }
   }

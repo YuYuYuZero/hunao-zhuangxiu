@@ -5,11 +5,11 @@ import { WALL, EXT_DOOR, YARD, TRUCK, DROP_ZONE, RACK, PICK_ZONE, rectCenter } f
 import { furnitureFootprint } from '../logic/levels.js';
 import { MATERIAL_STYLES } from '../logic/materials.js';
 import {
-  oldWallTexture, oldFloorTexture, yardTexture, floorTileTexture, hazardTexture, pickMatTexture, doorMatTexture, paintStreakTexture,
+  oldWallTexture, oldFloorTexture, yardTexture, floorTileTexture, hazardTexture, pickMatTexture, doorMatTexture, paintStreakTexture, plankEdgeTexture,
 } from './textures.js';
 import {
-  M, box, makePlayer, makeTrash, makeFurniture, makeMaterial, makeTruck, makeRack, makeDecor, makeRing,
-  thickDashedRect, makeFixture, makePallet, makeDoorFrame, makeWindow, makeTargetFrame, makeMarker, makeAim,
+  M, W, box, makePlayer, makeTrash, makeFurniture, makeMaterial, makeTruck, makeRack, makeDecor, makeRing,
+  thickDashedRect, makeFixture, makePallet, makeDoorFrame, makeWindow, makeTargetFrame, makeMarker, makeAim, makeDoorLeaves,
 } from './models.js';
 
 const PAINT_Y0 = 0.12;
@@ -117,7 +117,11 @@ export class World {
   _base() {
     const h = this.L.house;
     const t = WALL.t;
-    const edge = M('#8a5a36', { r: 0.8 });
+    const edgeTex = plankEdgeTexture().clone();
+    edgeTex.needsUpdate = true;
+    edgeTex.wrapS = edgeTex.wrapT = THREE.RepeatWrapping;
+    edgeTex.repeat.set(4, 1);
+    const edge = new THREE.MeshStandardMaterial({ map: edgeTex, roughness: 0.85 });
     const stone = M('#8c877d', { r: 0.95 });
     const top = M('#6f4a2e');
     const hs = new THREE.Mesh(new THREE.BoxGeometry(h.x1 - h.x0 + 2 * t + 0.3, 0.45, h.z1 - h.z0 + 2 * t + 0.3), [edge, edge, top, edge, edge, edge]);
@@ -155,10 +159,12 @@ export class World {
       this.scene.add(floor);
       this.pickables.push(floor);
     }
+    // 门槛：只铺在墙厚范围内，不与两侧地板重叠
     for (const d of L.doors) {
-      const g = new THREE.Mesh(new THREE.PlaneGeometry(d.x1 - d.x0, d.z1 - d.z0), M('#b98d5f'));
+      const along = d.a1 - d.a0;
+      const g = new THREE.Mesh(new THREE.PlaneGeometry(d.axis === 'x' ? t + 0.02 : along, d.axis === 'x' ? along : t + 0.02), W('#b98d5f'));
       g.rotation.x = -Math.PI / 2;
-      g.position.set((d.x0 + d.x1) / 2, 0.003, (d.z0 + d.z1) / 2);
+      g.position.set(d.axis === 'x' ? d.at : (d.a0 + d.a1) / 2, 0.004, d.axis === 'x' ? (d.a0 + d.a1) / 2 : d.at);
       g.receiveShadow = true;
       this.scene.add(g);
     }
@@ -181,8 +187,8 @@ export class World {
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(Math.max(0.3, len / 4), 1);
       const im = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
-      const outer = M('#c9a27a');
-      const cap = M('#f3e6cf', { r: 0.7 });
+      const outer = M('#d8c3a2');
+      const cap = W('#9a6a40');
       let mats;
       if (w.side === 'N') mats = [cap, cap, cap, cap, im, outer];
       else if (w.side === 'S') mats = [cap, cap, cap, cap, outer, im];
@@ -202,7 +208,7 @@ export class World {
       if (w.side === 'N' || w.side === 'IZ') group.add(box(sx, 0.1, 0.03, base, mesh.position.x, 0.05, w.z1 + 0.015, false));
       if (w.side === 'W' || w.side === 'IX') group.add(box(0.03, 0.1, sz, base, w.x1 + 0.015, 0.05, mesh.position.z, false));
       this.scene.add(group, deco);
-      this.walls.push({ ...w, group, deco, mesh, test: tests[w.side], cut: 0, fade: 1, fadeApplied: 1 });
+      this.walls.push({ ...w, group, deco, mesh, test: tests[w.side], cut: 0, occ: false });
     }
 
     // 门框
@@ -212,6 +218,9 @@ export class World {
       this.scene.add(f);
       if (d.kind === 'ext') this.extDoorFrame = f;
     }
+    const leaves = makeDoorLeaves(EXT_DOOR.z1 - EXT_DOOR.z0);
+    leaves.position.set(h.x1 + t + 0.04, 0, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
+    this.scene.add(leaves);
     const mat = new THREE.Mesh(new THREE.PlaneGeometry(1.4, EXT_DOOR.z1 - EXT_DOOR.z0 - 0.3), new THREE.MeshStandardMaterial({ map: doorMatTexture(), roughness: 1 }));
     mat.rotation.x = -Math.PI / 2;
     mat.position.set(h.x1 + t / 2 + 0.6, 0.012, (EXT_DOOR.z0 + EXT_DOOR.z1) / 2);
@@ -378,8 +387,8 @@ export class World {
       for (const b of s.blocks) {
         const wall = this._wallAt(s.axis, s.at, b.c);
         const parent = wall ? wall.deco : this.scene;
-        const base = this._facePlane(s, b, 0.012, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
-        const over = this._facePlane(s, b, 0.018, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
+        const base = this._facePlane(s, b, 0.016, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
+        const over = this._facePlane(s, b, 0.028, new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: '#ffffff' }));
         base.visible = false;
         over.visible = false;
         parent.add(base, over);
@@ -401,7 +410,7 @@ export class World {
       const mat = new THREE.MeshStandardMaterial({ map: streak, roughness: 0.7, color: MATERIAL_STYLES[s.paint].color });
       for (const b of s.blocks) {
         const wall = this._wallAt(s.axis, s.at, b.c);
-        (wall ? wall.deco : this.scene).add(this._facePlane(s, b, 0.012, mat));
+        (wall ? wall.deco : this.scene).add(this._facePlane(s, b, 0.016, mat));
       }
       const trim = s.axis === 'z'
         ? box(s.a1 - s.a0 + 0.04, 0.07, 0.05, M('#fbf5ea'), (s.a0 + s.a1) / 2, PAINT_Y0 + PAINT_H + 0.01, s.at + 0.03, false)
@@ -494,9 +503,6 @@ export class World {
     this.aim = makeAim();
     this.aim.visible = false;
     this.scene.add(this.aim);
-    this._ray = new THREE.Ray();
-    this._box = new THREE.Box3();
-    this._hit = new THREE.Vector3();
   }
 
   // ———————————————————— 昼夜光照 ————————————————————
@@ -849,35 +855,34 @@ export class World {
     }
   }
 
-  // 前墙按观察方向降为矮墙；挡住角色的墙体淡化成半透明
-  updateWalls(camPos, dt, focus) {
-    let focusDist = 0;
-    if (focus) {
-      this._ray.origin.copy(camPos);
-      this._ray.direction.set(focus.x - camPos.x, 1.0 - camPos.y, focus.z - camPos.z);
-      focusDist = this._ray.direction.length();
-      this._ray.direction.normalize();
+  // 内墙是否挡住人物：镜头在东南方向，横墙挡住其北侧一条带、竖墙挡住其西侧一条带。
+  // cutNow 为当前是否已降低，用于加缓冲区间（进入更严、离开更宽），避免来回闪
+  _occludes(w, p, cutNow) {
+    const m = cutNow ? 0.35 : 0;
+    if (w.side === 'IZ') {
+      const z = (w.z0 + w.z1) / 2;
+      return p.z < z + 0.05 && p.z > z - 2.3 - m && p.x > w.x0 - 1.3 - m && p.x < w.x1 + 0.3 + m;
     }
+    if (w.side === 'IX') {
+      const x = (w.x0 + w.x1) / 2;
+      return p.x < x + 0.05 && p.x > x - 1.6 - m && p.z > w.z0 - 1.5 - m && p.z < w.z1 + 0.3 + m;
+    }
+    return false;
+  }
+
+  // 前墙按观察方向降为矮墙；挡住人物的内墙也平滑降低（玩具屋剖面）
+  updateWalls(camPos, dt, focus, workView = true) {
     for (const w of this.walls) {
-      const want = w.test(camPos) ? 1 : 0;
-      w.cut += (want - w.cut) * Math.min(1, dt * 12);
-      if (Math.abs(w.cut - want) < 0.01) w.cut = want;
-      const s = 1 - 0.84 * w.cut;
-      w.group.scale.y = s;
+      let want = w.test(camPos) ? 1 : 0;
+      if (!want && focus && workView) {
+        const occ = this._occludes(w, focus, w.occ);
+        w.occ = occ;
+        if (occ) want = 0.72;
+      } else w.occ = false;
+      w.cut += (want - w.cut) * Math.min(1, dt * 8);
+      if (Math.abs(w.cut - want) < 0.005) w.cut = want;
+      w.group.scale.y = 1 - 0.86 * w.cut;
       w.deco.visible = w.cut < 0.35;
-      // 遮挡检测
-      let fadeWant = 1;
-      if (focus && w.cut < 0.5) {
-        this._box.min.set(w.x0, 0, w.z0);
-        this._box.max.set(w.x1, WALL.h, w.z1);
-        const hit = this._ray.intersectBox(this._box, this._hit);
-        if (hit && camPos.distanceTo(hit) < focusDist - 0.2) fadeWant = 0.22;
-      }
-      w.fade += (fadeWant - w.fade) * Math.min(1, dt * 10);
-      if (Math.abs(w.fade - w.fadeApplied) > 0.02 || (w.fade !== w.fadeApplied && Math.abs(w.fade - fadeWant) < 0.02)) {
-        if (Math.abs(w.fade - fadeWant) < 0.02) w.fade = fadeWant;
-        this._applyFade(w, w.fade);
-      }
     }
     if (this.extDoorFrame) {
       const e = this.walls.find((w) => w.side === 'E');
@@ -885,30 +890,10 @@ export class World {
     }
   }
 
-  _applyFade(w, f) {
-    w.fadeApplied = f;
-    const set = (o) => {
-      if (!o.isMesh) return;
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      for (const m of mats) {
-        if (m.userData.baseOpacity === undefined) {
-          m.userData.baseOpacity = m.opacity;
-          m.userData.baseTransparent = m.transparent;
-        }
-        m.opacity = m.userData.baseOpacity * f;
-        m.transparent = f < 0.999 || m.userData.baseTransparent;
-        m.depthWrite = f > 0.999;
-      }
-    };
-    w.group.traverse(set);
-    w.deco.traverse(set);
-  }
-
   snapWalls(camPos) {
     for (const w of this.walls) {
       w.cut = w.test(camPos) ? 1 : 0;
-      w.fade = 1;
-      if (w.fadeApplied !== 1) this._applyFade(w, 1);
+      w.occ = false;
     }
     this.updateWalls(camPos, 0, null);
   }
@@ -1039,7 +1024,7 @@ export class World {
     pm.count = n;
     pm.instanceMatrix.needsUpdate = true;
     if (pm.instanceColor) pm.instanceColor.needsUpdate = true;
-    if (camera) this.updateWalls(camera.position, realDt, player);
+    if (camera) this.updateWalls(camera.position, realDt, player, this.workView !== false);
   }
 
   syncAllInstant(player) {

@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { FURNITURE_KINDS } from '../logic/levels.js';
 import { MATERIAL_STYLES } from '../logic/materials.js';
-import { packageLabelTexture, frameArtTexture, rng, drawPattern } from './textures.js';
+import { packageLabelTexture, frameArtTexture, rng, drawPattern, woodGrainTexture, fabricTexture, floralTexture, braidRugTexture, corkTexture, knitTexture } from './textures.js';
 import { FIXTURE_KINDS } from '../logic/levels.js';
 
 let _plaid = null;
@@ -28,6 +28,15 @@ function plaidTexture() {
   _plaid.wrapS = _plaid.wrapT = THREE.RepeatWrapping;
   _plaid.repeat.set(2, 2);
   return _plaid;
+}
+
+// 木纹材质（颜色着色）
+export function W(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({ map: woodGrainTexture(), color, roughness: opts.r ?? 0.72, metalness: 0 });
+}
+// 布料材质（颜色着色）
+export function F(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({ map: fabricTexture(), color, roughness: opts.r ?? 0.95, metalness: 0 });
 }
 
 export function M(color, opts = {}) {
@@ -244,28 +253,34 @@ export function makeFurniture(kind, { covered = false } = {}) {
   switch (kind) {
     case 'cabinet':
     case 'tvcabinet': {
-      const wood = M('#c9915b');
-      const front = M('#e4b787');
+      const wood = W('#c48a52');
+      const front = W(kind === 'tvcabinet' ? '#8fa6c4' : '#e0b27e');
       g.add(box(w, h - 0.08, d, wood, 0, (h - 0.08) / 2 + 0.08, 0));
-      for (const x of [-w / 2 + 0.08, w / 2 - 0.08]) g.add(box(0.06, 0.08, d - 0.1, M('#6b4a2e'), x, 0.04, 0));
+      for (const x of [-w / 2 + 0.08, w / 2 - 0.08]) g.add(box(0.06, 0.08, d - 0.1, W('#6b4a2e'), x, 0.04, 0));
       const n = 3;
       for (let i = 0; i < n; i++) {
         const fw = (w - 0.12) / n - 0.04;
         const x = -w / 2 + 0.06 + 0.02 + i * (fw + 0.04) + fw / 2;
         g.add(box(fw, h - 0.2, 0.03, front, x, (h - 0.08) / 2 + 0.08, d / 2 + 0.01));
-        g.add(box(0.14, 0.03, 0.03, M('#5b4030', { m: 0.4, r: 0.4 }), x, h - 0.16, d / 2 + 0.04));
+        g.add(box(0.1, 0.03, 0.03, M('#c9a25a', { m: 0.6, r: 0.35 }), x, h - 0.16, d / 2 + 0.04));
       }
       break;
     }
     case 'sofa': {
-      const fabric = M('#7f97b8');
-      const cushion = M('#90a8c8');
+      const fabric = F('#7f97b8');
+      const cushion = F('#8ea6c6');
       g.add(box(w, 0.28, d, fabric, 0, 0.22, 0));
       g.add(box(w, 0.5, 0.24, fabric, 0, 0.55, -d / 2 + 0.12));
       g.add(box(0.22, 0.34, d, fabric, -w / 2 + 0.11, 0.5, 0));
       g.add(box(0.22, 0.34, d, fabric, w / 2 - 0.11, 0.5, 0));
       for (const x of [-0.5, 0.5]) g.add(box(w / 2 - 0.27, 0.13, d - 0.3, cushion, x * (w / 2 - 0.2), 0.42, 0.1));
-      for (const x of [-w / 2 + 0.12, w / 2 - 0.12]) for (const z of [-d / 2 + 0.12, d / 2 - 0.12]) g.add(cyl(0.04, 0.03, 0.08, M('#5a3a26'), x, 0.04, z, 8));
+      for (const x of [-w / 2 + 0.12, w / 2 - 0.12]) for (const z of [-d / 2 + 0.12, d / 2 - 0.12]) g.add(cyl(0.04, 0.03, 0.08, W('#5a3a26'), x, 0.04, z, 8));
+      const pillow = box(0.42, 0.38, 0.12, new THREE.MeshStandardMaterial({ map: plaidTexture(), roughness: 0.9 }), -w / 2 + 0.5, 0.66, -d / 2 + 0.3);
+      pillow.rotation.set(-0.25, 0.2, 0.1);
+      g.add(pillow);
+      const throwB = box(0.5, 0.05, d + 0.05, new THREE.MeshStandardMaterial({ map: knitTexture(), roughness: 1 }), w / 2 - 0.35, 0.58, 0.02);
+      throwB.rotation.z = -0.12;
+      g.add(throwB);
       if (covered) {
         const sheet = box(w + 0.12, 0.95, d + 0.12, M('#f1ece2', { extra: { transparent: true, opacity: 0.78 } }), 0, 0.47, 0, false);
         sheet.userData.isCover = true;
@@ -274,40 +289,41 @@ export function makeFurniture(kind, { covered = false } = {}) {
       break;
     }
     case 'bed': {
-      const wood = M('#a8723f');
+      const wood = W('#a8723f');
       g.add(box(w, 0.26, d, wood, 0, 0.13, 0));
-      g.add(box(w - 0.08, 0.2, d - 0.12, M('#f7f1e6'), 0, 0.36, 0.03));
+      g.add(box(w - 0.08, 0.2, d - 0.12, new THREE.MeshStandardMaterial({ map: floralTexture(), roughness: 0.95 }), 0, 0.36, 0.03));
+      g.add(box(w, 0.42, 0.08, wood, 0, 0.3, d / 2 - 0.04));
       g.add(box(w, 0.85, 0.1, wood, 0, 0.5, -d / 2 + 0.05));
       for (const x of [-w / 2 + 0.05, w / 2 - 0.05]) g.add(cyl(0.05, 0.05, 0.95, wood, x, 0.48, -d / 2 + 0.05, 10));
-      const blanket = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.07, d * 0.6), new THREE.MeshStandardMaterial({ map: plaidTexture(), roughness: 0.9 }));
-      blanket.position.set(0, 0.49, d * 0.18);
+      const blanket = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.07, d * 0.32), new THREE.MeshStandardMaterial({ map: plaidTexture(), roughness: 0.9 }));
+      blanket.position.set(0, 0.49, d * 0.3);
       blanket.castShadow = true;
       g.add(blanket);
       for (const x of [-0.36, 0.36]) {
-        const p = box(0.62, 0.13, 0.32, M('#e8eef8'), x * (w / 1.6), 0.52, -d / 2 + 0.32);
+        const p = box(0.62, 0.14, 0.32, new THREE.MeshStandardMaterial({ map: floralTexture(), color: '#dfe6f4', roughness: 0.95 }), x * (w / 1.6), 0.52, -d / 2 + 0.32);
         p.rotation.x = -0.15;
         g.add(p);
       }
       break;
     }
     case 'desk': {
-      const top = M('#e9cfa6');
-      const leg = M('#8a6748');
+      const top = W('#c08550');
+      const leg = W('#8a5a34');
       g.add(box(w, 0.05, d, top, 0, h - 0.025, 0));
       for (const x of [-w / 2 + 0.05, w / 2 - 0.05]) for (const z of [-d / 2 + 0.05, d / 2 - 0.05]) g.add(box(0.05, h - 0.05, 0.05, leg, x, (h - 0.05) / 2, z));
-      g.add(box(0.45, 0.4, d - 0.08, M('#d8b88a'), w / 2 - 0.3, h - 0.25, 0));
+      g.add(box(0.45, 0.4, d - 0.08, W('#b07a46'), w / 2 - 0.3, h - 0.25, 0));
       g.add(box(0.12, 0.03, 0.02, M('#5b4030'), w / 2 - 0.3, h - 0.2, d / 2 - 0.03));
       break;
     }
     case 'table': {
-      const top = M('#d9a26b');
-      const leg = M('#7a5638');
+      const top = W('#c48a52');
+      const leg = W('#7a5638');
       g.add(box(w, 0.06, d, top, 0, h - 0.03, 0));
       for (const x of [-w / 2 + 0.08, w / 2 - 0.08]) for (const z of [-d / 2 + 0.08, d / 2 - 0.08]) g.add(box(0.07, h - 0.06, 0.07, leg, x, (h - 0.06) / 2, z));
       for (const z of [-d / 2 - 0.28, d / 2 + 0.28]) {
         const ch = new THREE.Group();
-        ch.add(box(0.42, 0.05, 0.4, M('#e8c48f'), 0, 0.45, 0));
-        ch.add(box(0.42, 0.4, 0.05, M('#e8c48f'), 0, 0.68, z < 0 ? -0.18 : 0.18));
+        ch.add(box(0.42, 0.05, 0.4, W('#b98250'), 0, 0.45, 0));
+        ch.add(box(0.42, 0.4, 0.05, W('#b98250'), 0, 0.68, z < 0 ? -0.18 : 0.18));
         for (const x of [-0.17, 0.17]) for (const zz of [-0.16, 0.16]) ch.add(box(0.04, 0.45, 0.04, leg, x, 0.225, zz));
         ch.position.set(0, 0, z);
         g.add(ch);
@@ -315,12 +331,12 @@ export function makeFurniture(kind, { covered = false } = {}) {
       break;
     }
     case 'shelf': {
-      const wood = M('#d6a874');
+      const wood = W('#a8723f');
       g.add(box(0.05, h, d, wood, -w / 2 + 0.025, h / 2, 0));
       g.add(box(0.05, h, d, wood, w / 2 - 0.025, h / 2, 0));
-      g.add(box(w, h, 0.03, M('#c09060'), 0, h / 2, -d / 2 + 0.015));
+      g.add(box(w, h, 0.03, W('#8f5f34'), 0, h / 2, -d / 2 + 0.015));
       const R = rng(41);
-      const bookCols = ['#e45b5b', '#4f8fe0', '#f2c140', '#5dbb73', '#9b6be0', '#ff8a3d'];
+      const bookCols = ['#b85c4a', '#5f7fa8', '#d9b35a', '#6e9a6a', '#8a6a9a', '#d98a5a', '#e9dcc4'];
       for (let i = 0; i < 4; i++) {
         const y = 0.04 + i * (h / 4);
         g.add(box(w, 0.04, d, wood, 0, y, 0));
@@ -329,7 +345,7 @@ export function makeFurniture(kind, { covered = false } = {}) {
           while (x < w / 2 - 0.25) {
             const bw = 0.06 + R() * 0.06;
             const bh = 0.22 + R() * 0.12;
-            g.add(box(bw, bh, d - 0.12, M(bookCols[Math.floor(R() * 6)]), x + bw / 2, y + 0.02 + bh / 2, 0.02));
+            g.add(box(bw, bh, d - 0.12, M(bookCols[Math.floor(R() * 7)]), x + bw / 2, y + 0.02 + bh / 2, 0.02));
             x += bw + 0.01 + (R() < 0.15 ? 0.15 : 0);
           }
         }
@@ -497,18 +513,153 @@ export function makeDecor(d) {
       break;
     }
     case 'plant': {
-      g.add(cyl(0.17, 0.13, 0.32, M('#c4673f'), 0, 0.16, 0, 14));
-      g.add(cyl(0.15, 0.15, 0.03, M('#5a3e2a'), 0, 0.31, 0, 14));
-      const leaf = M('#4caf50');
-      const leaf2 = M('#6cc56a');
-      for (let i = 0; i < 7; i++) {
-        const a = (i / 7) * Math.PI * 2;
-        const l = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), i % 2 ? leaf : leaf2);
-        l.scale.set(0.55, 1.5, 0.3);
-        l.position.set(Math.cos(a) * 0.12, 0.6 + (i % 3) * 0.08, Math.sin(a) * 0.12);
-        l.rotation.set(Math.sin(a) * 0.5, 0, -Math.cos(a) * 0.5);
+      g.add(cyl(0.17, 0.13, 0.32, M('#e9e2d2'), 0, 0.16, 0, 14));
+      g.add(cyl(0.18, 0.18, 0.04, M('#d8cfbc'), 0, 0.32, 0, 14));
+      g.add(cyl(0.15, 0.15, 0.03, M('#5a3e2a'), 0, 0.33, 0, 14));
+      const leafs = [M('#3f8f4a'), M('#5aa85a'), M('#2f7a44')];
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2 + (i % 2) * 0.3;
+        const l = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), leafs[i % 3]);
+        l.scale.set(0.75, 0.22, 1.25);
+        const r = 0.12 + (i % 3) * 0.06;
+        l.position.set(Math.cos(a) * r, 0.5 + (i % 4) * 0.09, Math.sin(a) * r);
+        l.rotation.set(0.5 * Math.sin(a), -a, 0.5 * Math.cos(a));
         l.castShadow = true;
         g.add(l);
+      }
+      break;
+    }
+    // 吊兰/绿萝：挂在墙架上垂下的藤
+    case 'hangplant': {
+      g.add(cyl(0.13, 0.1, 0.2, M('#e9e2d2'), 0, 0, 0, 12));
+      const leaf = M('#4a9a52');
+      const leaf2 = M('#6dba64');
+      for (let v = 0; v < 5; v++) {
+        const a = (v / 5) * Math.PI * 2;
+        for (let k = 0; k < 6; k++) {
+          const l = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), k % 2 ? leaf : leaf2);
+          l.scale.set(1, 0.45, 1.3);
+          l.position.set(Math.cos(a) * (0.1 + k * 0.015), 0.05 - k * 0.13, Math.sin(a) * (0.1 + k * 0.015));
+          g.add(l);
+        }
+      }
+      for (let i = 0; i < 6; i++) {
+        const l = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), leaf2);
+        l.scale.set(1, 0.4, 1.3);
+        l.position.set(Math.cos(i) * 0.08, 0.14, Math.sin(i) * 0.08);
+        g.add(l);
+      }
+      break;
+    }
+    // 带罐子和小绿植的墙架（挂在墙上，朝 +z）
+    case 'jarshelf': {
+      const wood = W('#a8723f');
+      for (const y of [0, 0.42]) g.add(box(1.3, 0.04, 0.24, wood, 0, y, 0.12));
+      for (const x of [-0.55, 0.55]) g.add(box(0.04, 0.2, 0.18, wood, x, -0.1, 0.06));
+      const jar = new THREE.MeshStandardMaterial({ color: '#d8ecf2', roughness: 0.15, transparent: true, opacity: 0.75 });
+      const fills = ['#c9874a', '#e8d9a8', '#8a5a34', '#d9b25a'];
+      [-0.42, -0.2, 0.05].forEach((x, i) => {
+        g.add(cyl(0.07, 0.07, 0.18, jar, x, 0.11, 0.12, 12));
+        g.add(cyl(0.06, 0.06, 0.1, M(fills[i]), x, 0.07, 0.12, 10));
+        g.add(cyl(0.072, 0.072, 0.025, W('#b07a46'), x, 0.21, 0.12, 12));
+      });
+      ['#f0ebe0', '#e8e0f0', '#dfe9f3'].forEach((c, i) => g.add(cyl(0.1, 0.07, 0.07, M(c), -0.35 + i * 0.25, 0.47, 0.12, 14)));
+      const hp = makeDecor({ kind: 'hangplant' });
+      hp.position.set(0.4, 0.13, 0.12);
+      g.add(hp);
+      break;
+    }
+    // 软木留言板（挂墙，朝 +z）
+    case 'corkboard': {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 0.04), [W('#8a5a30'), W('#8a5a30'), W('#8a5a30'), W('#8a5a30'), new THREE.MeshStandardMaterial({ map: corkTexture(), roughness: 0.95 }), W('#8a5a30')]);
+      g.add(b);
+      break;
+    }
+    // 编织圆毯
+    case 'braidrug': {
+      const r = d.r || 1.0;
+      const rug = new THREE.Mesh(new THREE.CircleGeometry(r, 40), new THREE.MeshStandardMaterial({ map: braidRugTexture(d.tone || 'blue'), roughness: 1 }));
+      rug.rotation.x = -Math.PI / 2;
+      rug.position.y = 0.022;
+      rug.scale.set(d.oval ? 1.35 : 1, 1, 1);
+      rug.receiveShadow = true;
+      g.add(rug);
+      break;
+    }
+    // 圆茶几：花瓶与马克杯
+    case 'coffeetable': {
+      const wood = W('#9a6436');
+      g.add(cyl(0.48, 0.48, 0.05, wood, 0, 0.42, 0, 28));
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = cyl(0.03, 0.025, 0.42, wood, Math.cos(a) * 0.3, 0.2, Math.sin(a) * 0.3, 8);
+        leg.rotation.set(Math.sin(a) * 0.15, 0, -Math.cos(a) * 0.15);
+        g.add(leg);
+      }
+      g.add(cyl(0.06, 0.05, 0.16, M('#f3efe6'), -0.12, 0.53, 0.05, 12));
+      for (let i = 0; i < 5; i++) g.add(sphere(0.035, M(i % 2 ? '#ffffff' : '#f6e7a8'), -0.12 + Math.cos(i) * 0.06, 0.66 + (i % 2) * 0.03, 0.05 + Math.sin(i) * 0.06, 8));
+      g.add(cyl(0.045, 0.04, 0.08, M('#f4f1ea'), 0.18, 0.49, -0.05, 10));
+      g.add(box(0.28, 0.04, 0.2, M('#6d86b8'), 0.1, 0.47, 0.18));
+      break;
+    }
+    // 粉色小猪玩偶（一对）
+    case 'plush': {
+      const pink = F('#f2b3b0');
+      const pink2 = F('#e89a98');
+      [[-0.14, 0], [0.14, 0.06]].forEach(([x, z]) => {
+        const p = new THREE.Group();
+        const body = sphere(0.14, pink, 0, 0.14, 0, 14);
+        body.scale.set(1.1, 1, 1);
+        p.add(body);
+        p.add(sphere(0.1, pink, 0, 0.27, 0.06, 12));
+        const snout = cyl(0.045, 0.045, 0.04, pink2, 0, 0.26, 0.15, 10);
+        snout.rotation.x = Math.PI / 2;
+        p.add(snout);
+        for (const ex of [-0.05, 0.05]) {
+          p.add(sphere(0.012, M('#3a2a2a'), ex, 0.3, 0.14, 6));
+          const ear = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.06, 8), pink2);
+          ear.position.set(ex * 1.4, 0.36, 0.03);
+          p.add(ear);
+        }
+        p.position.set(x, 0, z);
+        p.rotation.y = -x * 2;
+        g.add(p);
+      });
+      break;
+    }
+    // 窗台上睡觉的猫
+    case 'cat': {
+      const fur = F('#8c8580');
+      const white = F('#f2eee8');
+      const body = sphere(0.16, fur, 0, 0.1, 0, 14);
+      body.scale.set(1.4, 0.6, 0.9);
+      g.add(body);
+      g.add(sphere(0.09, white, 0.18, 0.1, 0.05, 12));
+      g.add(sphere(0.085, fur, 0.18, 0.15, 0.02, 12));
+      for (const z of [-0.03, 0.06]) {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.06, 6), fur);
+        ear.position.set(0.2, 0.23, z);
+        g.add(ear);
+      }
+      const tail = cyl(0.03, 0.03, 0.3, fur, -0.1, 0.06, 0.14, 8);
+      tail.rotation.set(0, 0.6, Math.PI / 2);
+      g.add(tail);
+      break;
+    }
+    // 藤编篮（叠着毯子）
+    case 'basket': {
+      g.add(cyl(0.22, 0.18, 0.26, W('#c29a5e'), 0, 0.13, 0, 16));
+      g.add(cyl(0.2, 0.2, 0.06, new THREE.MeshStandardMaterial({ map: knitTexture(), roughness: 1 }), 0, 0.27, 0, 16));
+      break;
+    }
+    case 'stool': {
+      const wood = W('#9a6436');
+      g.add(cyl(0.18, 0.18, 0.05, wood, 0, 0.5, 0, 18));
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = cyl(0.025, 0.025, 0.5, wood, Math.cos(a) * 0.12, 0.25, Math.sin(a) * 0.12, 6);
+        leg.rotation.set(Math.sin(a) * 0.12, 0, -Math.cos(a) * 0.12);
+        g.add(leg);
       }
       break;
     }
@@ -516,7 +667,7 @@ export function makeDecor(d) {
       g.add(box(0.9, 0.12, 0.35, M('#ffffff'), 0, 0.54, 0.05));
       break;
     case 'wallshelf': {
-      g.add(box(1.4, 0.04, 0.26, M('#c9915b'), 0, 0, 0));
+      g.add(box(1.4, 0.04, 0.26, W('#a8723f'), 0, 0, 0));
       const cols = ['#e45b5b', '#4f8fe0', '#f2c140', '#5dbb73'];
       for (let i = 0; i < 7; i++) g.add(box(0.07, 0.22 + (i % 3) * 0.03, 0.18, M(cols[i % 4]), -0.5 + i * 0.09, 0.13, 0));
       g.add(cyl(0.08, 0.06, 0.14, M('#c4673f'), 0.45, 0.09, 0, 10));
@@ -535,7 +686,7 @@ export function makeDecor(d) {
       break;
     }
     case 'chair': {
-      const wood = M('#e0b07a');
+      const wood = W('#b07a46');
       g.add(box(0.42, 0.05, 0.42, wood, 0, 0.45, 0));
       g.add(box(0.42, 0.42, 0.04, wood, 0, 0.68, -0.19));
       for (const x of [-0.18, 0.18]) for (const z of [-0.18, 0.18]) g.add(box(0.04, 0.45, 0.04, wood, x, 0.225, z));
@@ -560,9 +711,9 @@ export function makeDecor(d) {
       break;
     }
     case 'cushions': {
-      const cols = ['#f6d36b', '#8fc7e8', '#f6d36b'];
+      const mats = [new THREE.MeshStandardMaterial({ map: plaidTexture(), roughness: 0.9 }), new THREE.MeshStandardMaterial({ map: knitTexture(), roughness: 1 }), new THREE.MeshStandardMaterial({ map: floralTexture(), roughness: 0.95 })];
       [-0.7, 0, 0.7].forEach((x, i) => {
-        const c = box(0.38, 0.36, 0.12, M(cols[i]), x, 0.66, -0.22);
+        const c = box(0.38, 0.36, 0.12, mats[i], x, 0.66, -0.22);
         c.rotation.x = -0.25;
         c.rotation.z = (i - 1) * 0.15;
         g.add(c);
@@ -570,36 +721,16 @@ export function makeDecor(d) {
       break;
     }
     case 'floorlamp': {
-      g.add(cyl(0.18, 0.2, 0.04, M('#333'), 0, 0.02, 0, 14));
-      g.add(cyl(0.02, 0.02, 1.5, M('#444'), 0, 0.77, 0, 8));
+      g.add(cyl(0.18, 0.2, 0.04, M('#8a6a3a', { m: 0.5, r: 0.4 }), 0, 0.02, 0, 14));
+      g.add(cyl(0.02, 0.02, 1.5, M('#b08a4a', { m: 0.6, r: 0.35 }), 0, 0.77, 0, 8));
       const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.32, 18, 1, true), M('#fff1c8', { extra: { emissive: '#ffdd88', emissiveIntensity: 0.7, side: THREE.DoubleSide } }));
       shade.position.y = 1.55;
       shade.userData.lamp = true;
       g.add(shade);
       break;
     }
-    case 'rug': {
-      const c = document.createElement('canvas');
-      c.width = c.height = 256;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = '#f1e4c7';
-      ctx.fillRect(0, 0, 256, 256);
-      ctx.strokeStyle = '#d9824b';
-      ctx.lineWidth = 14;
-      ctx.strokeRect(20, 20, 216, 216);
-      ctx.strokeStyle = '#6aa0c9';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(46, 46, 164, 164);
-      const tex = new THREE.CanvasTexture(c);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      const geo = d.round ? new THREE.CircleGeometry(1.0, 32) : new THREE.PlaneGeometry(2.4, 1.6);
-      const rug = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
-      rug.rotation.x = -Math.PI / 2;
-      rug.position.y = 0.03;
-      rug.receiveShadow = true;
-      g.add(rug);
-      break;
-    }
+    case 'rug':
+      return makeDecor({ kind: 'braidrug', r: d.round ? 1.0 : 0.95, oval: !d.round, tone: d.tone });
     case 'toys': {
       const cols = ['#e45b5b', '#4f8fe0', '#f2c140', '#5dbb73'];
       for (let i = 0; i < 4; i++) {
@@ -662,7 +793,7 @@ export function makeFixture(kind, def = null) {
   const { w, d, h } = k;
   switch (kind) {
     case 'wardrobe': {
-      const body = M('#e9d3b0');
+      const body = W('#c9935e');
       g.add(box(w, h, d, body, 0, h / 2, 0));
       g.add(box(0.02, h - 0.2, 0.02, M('#b89a70'), 0, h / 2, d / 2 + 0.01, false));
       for (const x of [-0.12, 0.12]) g.add(box(0.04, 0.22, 0.04, M('#7a5a3a'), x, h * 0.55, d / 2 + 0.03, false));
@@ -670,14 +801,23 @@ export function makeFixture(kind, def = null) {
       break;
     }
     case 'counter': {
-      g.add(box(w, h - 0.05, d, M('#f3efe6'), 0, (h - 0.05) / 2, 0));
-      g.add(box(w + 0.04, 0.05, d + 0.04, M('#8c9aa6', { r: 0.4 }), 0, h - 0.025, 0));
-      // 水槽与灶台
-      g.add(box(0.7, 0.04, 0.42, M('#c9d3db', { m: 0.4, r: 0.3 }), -w / 4, h + 0.005, 0, false));
-      g.add(cyl(0.03, 0.03, 0.3, M('#9aa4ad', { m: 0.6, r: 0.3 }), -w / 4, h + 0.15, -0.18, 8));
-      g.add(box(0.7, 0.03, 0.46, M('#2d3035'), w / 4, h + 0.01, 0, false));
-      for (const [x, z] of [[-0.16, -0.1], [0.16, -0.1], [-0.16, 0.12], [0.16, 0.12]]) g.add(cyl(0.08, 0.08, 0.015, M('#555b62'), w / 4 + x, h + 0.03, z, 14));
-      for (let i = 0; i < 4; i++) g.add(box(0.02, h - 0.25, 0.02, M('#c9c2b4'), -w / 2 + (i + 1) * (w / 5), (h - 0.05) / 2, d / 2 + 0.01, false));
+      g.add(box(w, h - 0.06, d, W('#8ea2be'), 0, (h - 0.06) / 2, 0));
+      g.add(box(w + 0.04, 0.06, d + 0.04, W('#b9804a'), 0, h - 0.03, 0));
+      // 白色水槽与黄铜龙头、灶台
+      g.add(box(0.62, 0.05, 0.42, M('#f4f2ee', { r: 0.3 }), -w / 4, h + 0.005, 0, false));
+      const tap = cyl(0.02, 0.02, 0.28, M('#c9a25a', { m: 0.7, r: 0.3 }), -w / 4, h + 0.14, -0.2, 8);
+      g.add(tap);
+      g.add(box(0.62, 0.03, 0.46, M('#2d3035'), w / 4, h + 0.01, 0, false));
+      for (const [x, z] of [[-0.15, -0.1], [0.15, -0.1], [-0.15, 0.12], [0.15, 0.12]]) g.add(cyl(0.075, 0.075, 0.015, M('#555b62'), w / 4 + x, h + 0.03, z, 14));
+      const n = Math.max(2, Math.round(w / 0.6));
+      for (let i = 0; i < n; i++) {
+        const x = -w / 2 + (i + 0.5) * (w / n);
+        g.add(box(w / n - 0.06, h - 0.22, 0.02, W('#9fb1ca'), x, (h - 0.06) / 2, d / 2 + 0.01, false));
+        g.add(box(0.08, 0.02, 0.03, M('#c9a25a', { m: 0.7, r: 0.3 }), x, h - 0.2, d / 2 + 0.03, false));
+      }
+      // 台面上的小物：砧板、罐子
+      g.add(box(0.3, 0.02, 0.2, W('#b98a55'), w / 2 - 0.3, h + 0.01, -0.05));
+      g.add(cyl(0.05, 0.05, 0.14, M('#e8e2d2'), w / 2 - 0.15, h + 0.07, -0.18, 10));
       break;
     }
     case 'fridge': {
@@ -688,12 +828,12 @@ export function makeFixture(kind, def = null) {
       break;
     }
     case 'shoecab': {
-      g.add(box(w, h, d, M('#cfa77c'), 0, h / 2, 0));
+      g.add(box(w, h, d, W('#c08a54'), 0, h / 2, 0));
       g.add(box(w - 0.08, 0.02, 0.02, M('#a07c55'), 0, h / 2, d / 2 + 0.01, false));
       break;
     }
     case 'armchair': {
-      const f = M('#7fb2c9');
+      const f = F('#8fa6c4');
       g.add(box(w, 0.4, d, f, 0, 0.25, 0));
       g.add(box(w, 0.5, 0.18, f, 0, 0.6, -d / 2 + 0.09));
       g.add(box(0.14, 0.3, d, f, -w / 2 + 0.07, 0.5, 0));
@@ -719,8 +859,8 @@ export function makeFixture(kind, def = null) {
 // —— 材料托盘（木栈板） ——
 export function makePallet() {
   const g = new THREE.Group();
-  const wood = M('#c99c62');
-  const dark = M('#a67b45');
+  const wood = W('#c99c62');
+  const dark = W('#a67b45');
   for (const z of [-0.36, 0, 0.36]) g.add(box(1.4, 0.06, 0.18, wood, 0, 0.1, z));
   for (const x of [-0.6, 0, 0.6]) g.add(box(0.14, 0.08, 0.9, dark, x, 0.04, 0));
   return g;
@@ -730,7 +870,7 @@ export function makePallet() {
 export function makeDoorFrame(width, axis = 'x', h = 2.2, t = 0.3) {
   // axis 'x'：门在常量 x 的墙上（门洞沿 z）；axis 'z'：门在常量 z 的墙上（门洞沿 x）
   const g = new THREE.Group();
-  const m = M('#9a6a40');
+  const m = W('#9a6a40');
   g.add(box(t, h, 0.08, m, 0, h / 2, -width / 2 - 0.04));
   g.add(box(t, h, 0.08, m, 0, h / 2, width / 2 + 0.04));
   const lintel = box(t, 0.1, width + 0.16, m, 0, h, 0);
@@ -740,11 +880,32 @@ export function makeDoorFrame(width, axis = 'x', h = 2.2, t = 0.3) {
   return g;
 }
 
+// —— 入户双开木门（带玻璃格），铰链在门洞两端，向院子方向打开、贴着外墙 ——
+export function makeDoorLeaves(width, h = 2.1) {
+  const g = new THREE.Group();
+  const wood = W('#8a5a34');
+  const glass = M('#cfe6f5', { r: 0.15, extra: { emissive: '#dff2ff', emissiveIntensity: 0.3 } });
+  const lw = width / 2 - 0.02;
+  for (const side of [-1, 1]) {
+    const leaf = new THREE.Group();
+    const panel = new THREE.Group();
+    panel.add(box(0.05, h, lw, wood, 0, h / 2, 0));
+    for (const [y, z] of [[0.66, -0.2], [0.66, 0.2], [0.3, -0.2], [0.3, 0.2]]) panel.add(box(0.06, 0.28, 0.3, glass, 0, h * 0.5 + y, z * (lw / 0.9), false));
+    panel.add(box(0.07, 0.04, 0.04, M('#c9a25a', { m: 0.7, r: 0.3 }), 0.05, h * 0.48, -side * (lw / 2 - 0.1), false));
+    panel.position.z = -side * (lw / 2);
+    leaf.add(panel);
+    leaf.position.z = side * (width / 2);
+    leaf.rotation.y = -side * 2.95;
+    g.add(leaf);
+  }
+  return g;
+}
+
 // —— 窗（贴在内墙面，朝 +x） ——
 export function makeWindow(w = 1.4, h = 1.1) {
   // 贴在墙面上，朝向 +x（西墙内侧）；北墙使用时外部旋转
   const g = new THREE.Group();
-  const fr = M('#a87644');
+  const fr = W('#a87644');
   const glass = M('#cfeaff', { r: 0.15, extra: { emissive: '#dff2ff', emissiveIntensity: 0.6 } });
   g.add(box(0.02, h, w, glass, 0, 0, 0, false));
   g.add(box(0.06, 0.08, w + 0.12, fr, 0.02, h / 2 + 0.04, 0, false));

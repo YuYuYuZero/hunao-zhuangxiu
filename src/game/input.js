@@ -7,7 +7,7 @@ const MOVE_KEYS = {
   KeyD: [1, 0], ArrowRight: [1, 0],
 };
 const VIEW_THRESHOLD = 14; // px
-const JOY_RADIUS = 66;
+const JOY_RADIUS = 60;
 
 export class Input {
   constructor({ canvas, joyZone, joyBase, joyKnob, actBtn }) {
@@ -224,11 +224,11 @@ export class Input {
       }
     }
     const d = Math.hypot(x, y);
-    const DEAD = 0.2;
+    const DEAD = 0.15;
     if (d < DEAD) return { x: 0, y: 0, mag: 0 };
-    // 死区外按 1.6 次方曲线响应：小幅推杆更好控制
-    const m = Math.pow(Math.min(1, (Math.min(d, 1) - DEAD) / (1 - DEAD)), 1.6);
-    return { x: x / d, y: y / d, mag: Math.max(0.12, m) };
+    // 死区外按 1.25 次方曲线响应：小幅推杆可慢走，推到七成以上接近全速
+    const m = Math.pow(Math.min(1, (Math.min(d, 1) - DEAD) / (0.85 - DEAD)), 1.25);
+    return { x: x / d, y: y / d, mag: Math.min(1, Math.max(0.2, m)) };
   }
 
   // 中断工作输入：保留物品与进度，需重新触摸/按键才能继续

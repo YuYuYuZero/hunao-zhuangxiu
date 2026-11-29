@@ -370,6 +370,19 @@ if (scenario === 'phases') {
     await sleep(400);
     await shot('t' + Math.round(f * 100));
   }
+  // 完工后的样子（仅用于查看画风：直接把状态设为完成）
+  await js(() => {
+    const g = window.__hz.game;
+    g.elapsed = 0;
+    g.settled = true; // 只看画面，不进入结算
+    g.state.forceCompleteAll();
+    for (const r of g.state.rooms) g.world.fxRoomComplete(r.id);
+    g._rebuildColliders();
+    g.player.x = 6.0;
+    g.player.z = 0.6;
+  });
+  await sleep(1500);
+  await shot('done');
 }
 
 if (scenario === 'solve') {

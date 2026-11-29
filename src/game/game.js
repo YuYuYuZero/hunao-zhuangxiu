@@ -34,7 +34,8 @@ export class Game {
     this.pause = new PauseManager();
     this.world = new World(level, this.state);
     this.player = new Player(SPAWN, this.L.walkable);
-    this.camera = new THREE.PerspectiveCamera(32, 16 / 9, 0.5, 200);
+    // 近裁剪面放远，提高深度精度（手机上避免共面闪烁）
+    this.camera = new THREE.PerspectiveCamera(32, 16 / 9, 3, 150);
     this.camRig = new CameraRig(this.camera, this.world.center, { yaw: WORK_YAW, pitch: WORK_PITCH });
     this.camRig.onReturned = () => this.pause.remove('camera');
     this.held = null; // { kind: 'trash'|'material'|'furniture', id }
@@ -52,6 +53,7 @@ export class Game {
     this.dipAnim = 0;
     this.inspectSel = null;
     this.workShowUntil = -1;
+    this.staticExtra = [];
     this.pause.add('start');
     this.pause.onChange((p) => this.ui.hud.setPaused(p));
     this._rebuildColliders();
@@ -288,6 +290,7 @@ export class Game {
       rollerLoaded,
       dipping: this.dipAnim,
     });
+    this.world.workView = this.camRig.isWork;
     this.world.update(simDt, realDt, this.camera, this.player, { roller: this.state.roller });
     this._updateFloating();
   }
@@ -338,6 +341,13 @@ export class Game {
     for (const rid of this.state.newlyCompletedRooms()) {
       this.world.fxRoomComplete(rid);
       sfx.play('zone');
+      // 完工后出现的实体陈设（如茶几）加入碰撞
+      const solids = (this.level.decor?.[rid] || []).filter((d) => d.solid);
+      if (solids.length) {
+        for (const d of solids) this.staticExtra.push({ x0: d.x - 0.5, x1: d.x + 0.5, z0: d.z - 0.5, z1: d.z + 0.5 });
+        this._rebuildColliders();
+        this.player.ejectFrom(this.colliders);
+      }
     }
     this._updateTarget();
     if (this.level.tutorial) this.ui.hud.hint(tutorialHint(this.state, this.held, this.state.roller));
@@ -861,6 +871,7 @@ export class Game {
   _rebuildColliders() {
     this.colliders = [
       ...this.L.colliders,
+      ...(this.staticExtra || []),
       ...this.state.furniture.filter((f) => f.state !== 'held').map((f) => furnitureFootprint(f.kind, f.x, f.z, f.rot)),
     ];
   }

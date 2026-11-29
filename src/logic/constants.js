@@ -14,8 +14,8 @@ export const RACK = { x0: 9.7, x1: 10.5, z0: 1.4, z1: 3.9 };
 export const PICK_ZONE = { x0: 7.3, x1: 9.7, z0: 1.4, z1: 3.9 };
 export const SPAWN = { x: 3.0, z: 2.6 };
 
-// 移动：加速/减速平滑，转向适中（降低操作灵敏度）
-export const PLAYER = { speed: 3.9, radius: 0.3, accel: 14, decel: 22, turn: 10 };
+// 移动：起步约 0.07 秒到速、松手约 0.05 秒停稳；转向跟手但不抖
+export const PLAYER = { speed: 4.2, radius: 0.3, accel: 24, decel: 32, turn: 15 };
 
 // 施工与材料节奏（依据见 README「参数选择」）
 export const PAINT = {

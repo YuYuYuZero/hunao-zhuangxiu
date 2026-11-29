@@ -135,7 +135,7 @@ export class CameraRig {
       this._shift(desired, dist, ex, ey);
     }
     if (immediate) this.target.copy(desired);
-    else this.target.lerp(desired, 1 - Math.exp(-dt * 3.2));
+    else this.target.lerp(desired, 1 - Math.exp(-dt * 5));
     this.apply();
   }
 
@@ -148,8 +148,8 @@ export class CameraRig {
 
   drag(dx, dy) {
     if (this.state !== 'view') return;
-    this.cur.yaw -= dx * 0.0042;
-    this.cur.pitch = THREE.MathUtils.clamp(this.cur.pitch + dy * 0.003, MIN_PITCH, MAX_PITCH);
+    this.cur.yaw -= dx * 0.0052;
+    this.cur.pitch = THREE.MathUtils.clamp(this.cur.pitch + dy * 0.0036, MIN_PITCH, MAX_PITCH);
     this.apply();
   }
 

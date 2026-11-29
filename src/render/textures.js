@@ -281,36 +281,43 @@ export function oldWallTexture() {
   const c = canvas(512, 256);
   const ctx = c.getContext('2d');
   const R = rng(11);
-  ctx.fillStyle = '#a99c80';
+  ctx.fillStyle = '#b8b2a4';
   ctx.fillRect(0, 0, 512, 256);
-  for (let i = 0; i < 26; i++) {
-    const g = ctx.createRadialGradient(R() * 512, R() * 256, 2, R() * 512, R() * 256, 30 + R() * 60);
-    g.addColorStop(0, `rgba(120,100,70,${0.18 + R() * 0.2})`);
-    g.addColorStop(1, 'rgba(120,100,70,0)');
+  // 灰泥颗粒
+  for (let i = 0; i < 2600; i++) {
+    const v = R();
+    ctx.fillStyle = v > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(60,50,40,0.06)';
+    ctx.fillRect(R() * 512, R() * 256, 2 + R() * 3, 2 + R() * 3);
+  }
+  // 发黄水渍
+  for (let i = 0; i < 12; i++) {
+    const x = R() * 512;
+    const y = R() * 256;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, 24 + R() * 50);
+    g.addColorStop(0, `rgba(140,115,75,${0.12 + R() * 0.12})`);
+    g.addColorStop(1, 'rgba(140,115,75,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 512, 256);
   }
-  // 剥落斑块
-  for (let i = 0; i < 9; i++) {
-    ctx.fillStyle = `rgba(215,205,185,${0.5 + R() * 0.3})`;
+  // 少量剥落与细裂纹
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = 'rgba(225,220,205,0.7)';
     const x = R() * 512;
     const y = R() * 256;
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    for (let k = 0; k < 7; k++) ctx.lineTo(x + (R() - 0.3) * 40, y + (R() - 0.3) * 30);
+    ctx.ellipse(x, y, 8 + R() * 16, 5 + R() * 10, R() * 3, 0, Math.PI * 2);
     ctx.fill();
   }
-  // 裂缝
-  ctx.strokeStyle = 'rgba(70,55,40,0.55)';
-  ctx.lineWidth = 1.6;
-  for (let i = 0; i < 6; i++) {
+  ctx.strokeStyle = 'rgba(80,65,50,0.3)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 3; i++) {
     let x = R() * 512;
     let y = R() * 256;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    for (let k = 0; k < 6; k++) {
-      x += (R() - 0.5) * 30;
-      y += R() * 18;
+    for (let k = 0; k < 5; k++) {
+      x += (R() - 0.5) * 22;
+      y += R() * 14;
       ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -639,12 +646,181 @@ export function paintStreakTexture() {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, 128, 256);
+  // 很淡的灰泥颗粒 + 几道极浅的滚刷痕，远看是平整的墙面
   const R = rng(3);
-  for (let i = 0; i < 36; i++) {
-    ctx.fillStyle = `rgba(0,0,0,${0.025 + R() * 0.03})`;
-    ctx.fillRect(R() * 128, 0, 5 + R() * 12, 256);
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${0.012 + R() * 0.02})`;
+    ctx.fillRect(R() * 128, R() * 256, 2 + R() * 3, 2 + R() * 3);
+  }
+  for (let i = 0; i < 6; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${0.008 + R() * 0.012})`;
+    ctx.fillRect(R() * 128, 0, 14 + R() * 20, 256);
   }
   const t = toTexture(c);
   cache.set('streak', t);
   return t;
+}
+
+// —— 家具与陈设材质（白底，颜色由材质 color 着色） ——
+function shared(key, w, h, draw, repeat = null) {
+  if (cache.has(key)) return cache.get(key);
+  const c = canvas(w, h);
+  draw(c.getContext('2d'), w, h);
+  const t = toTexture(c, repeat);
+  cache.set(key, t);
+  return t;
+}
+
+// 木纹：顺纹细线 + 少量节疤
+export function woodGrainTexture() {
+  return shared('woodgrain', 256, 256, (ctx, w, h) => {
+    const R = rng(31);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) {
+      const y = R() * h;
+      ctx.strokeStyle = `rgba(90,60,30,${0.05 + R() * 0.12})`;
+      ctx.lineWidth = 0.6 + R() * 1.6;
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 8) ctx.lineTo(x, y + Math.sin(x * 0.03 + i) * 2.5);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 3; i++) {
+      ctx.strokeStyle = 'rgba(90,55,25,0.22)';
+      ctx.lineWidth = 1.2;
+      const x = R() * w;
+      const y = R() * h;
+      for (let k = 1; k < 4; k++) {
+        ctx.beginPath();
+        ctx.ellipse(x, y, 4 * k + 2, 2 * k + 1, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }, [1, 1]);
+}
+
+// 布纹：细小经纬 + 柔和噪点
+export function fabricTexture() {
+  return shared('fabric', 128, 128, (ctx, w, h) => {
+    const R = rng(41);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(0,0,0,0.05)';
+    for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
+    for (let x = 0; x < w; x += 3) ctx.fillRect(x, 0, 1, h);
+    for (let i = 0; i < 400; i++) {
+      ctx.fillStyle = `rgba(0,0,0,${R() * 0.06})`;
+      ctx.fillRect(R() * w, R() * h, 2, 2);
+    }
+  }, [3, 3]);
+}
+
+// 白底蓝色碎花（被面、枕头）
+export function floralTexture() {
+  return shared('floral', 256, 256, (ctx, w, h) => {
+    const R = rng(51);
+    ctx.fillStyle = '#f6f3ec';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 46; i++) {
+      const x = R() * w;
+      const y = R() * h;
+      const r = 6 + R() * 5;
+      ctx.fillStyle = R() > 0.3 ? '#6d86b8' : '#9db0d6';
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a) * r * 0.6, y + Math.sin(a) * r * 0.6, r * 0.42, r * 0.28, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#e8c86a';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }, [1.5, 1.5]);
+}
+
+// 编织圆毯：同心环
+export function braidRugTexture(tone = 'blue') {
+  return shared('braid_' + tone, 256, 256, (ctx, w, h) => {
+    const rings = tone === 'blue' ? ['#d9c9a6', '#e8dcc2', '#7d93b5', '#e2d3b4', '#c9b48c', '#e8dcc2', '#8aa0c0', '#dccbaa'] : ['#d6b890', '#e9d8bd', '#c47b5a', '#e2cfb0', '#b98d62', '#ecdcc1'];
+    const n = 16;
+    for (let i = n; i > 0; i--) {
+      ctx.fillStyle = rings[i % rings.length];
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, (i / n) * (w / 2 - 2), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(90,70,45,0.18)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  });
+}
+
+// 软木留言板：钉着照片与便签
+export function corkTexture() {
+  return shared('cork', 256, 192, (ctx, w, h) => {
+    const R = rng(61);
+    ctx.fillStyle = '#c69a68';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = R() > 0.5 ? 'rgba(120,80,40,0.25)' : 'rgba(240,210,170,0.25)';
+      ctx.fillRect(R() * w, R() * h, 2, 2);
+    }
+    ctx.strokeStyle = '#8a5a30';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, w - 10, h - 10);
+    const items = [['#fff7c2', 30, 28, 52, 44], ['#ffffff', 96, 22, 62, 50], ['#cfe3f5', 172, 34, 54, 42], ['#f8d3d8', 40, 100, 48, 44], ['#ffffff', 110, 96, 70, 56], ['#d9efd0', 190, 104, 44, 40]];
+    items.forEach(([col, x, y, iw, ih], k) => {
+      ctx.save();
+      ctx.translate(x + iw / 2, y + ih / 2);
+      ctx.rotate((R() - 0.5) * 0.25);
+      ctx.fillStyle = col;
+      ctx.fillRect(-iw / 2, -ih / 2, iw, ih);
+      if (col === '#ffffff') {
+        const g = ctx.createLinearGradient(0, -ih / 2, 0, ih / 2);
+        g.addColorStop(0, k % 2 ? '#9cc7e8' : '#f3c58a');
+        g.addColorStop(1, '#6f9a62');
+        ctx.fillStyle = g;
+        ctx.fillRect(-iw / 2 + 4, -ih / 2 + 4, iw - 8, ih - 12);
+      }
+      ctx.fillStyle = '#d94a4a';
+      ctx.beginPath();
+      ctx.arc(0, -ih / 2 + 3, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  });
+}
+
+// 针织毯（奶白麻花纹）
+export function knitTexture() {
+  return shared('knit', 128, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#efe6d4';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(150,130,100,0.35)';
+    ctx.lineWidth = 3;
+    for (let x = 8; x < w; x += 16) {
+      ctx.beginPath();
+      for (let y = 0; y <= h; y += 4) ctx.lineTo(x + Math.sin(y * 0.25) * 4, y);
+      ctx.stroke();
+    }
+  }, [2, 2]);
+}
+
+// 地台侧面：横向木板
+export function plankEdgeTexture() {
+  return shared('plankedge', 256, 64, (ctx, w, h) => {
+    const R = rng(71);
+    for (let y = 0; y < h; y += 16) {
+      const v = R();
+      ctx.fillStyle = `hsl(28, ${40 + v * 10}%, ${34 + v * 8}%)`;
+      ctx.fillRect(0, y, w, 16);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(0, y + 15, w, 1);
+      for (let x = R() * 80; x < w; x += 90 + R() * 60) ctx.fillRect(x, y, 1.5, 16);
+    }
+  }, [6, 1]);
 }

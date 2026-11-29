@@ -67,7 +67,7 @@ function makeShowcase() {
   const level = levelById('level3');
   const state = new LevelState(level);
   const world = new World(level, state);
-  const cam = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.5, 200);
+  const cam = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 3, 150);
   const dummy = { x: SPAWN.x, z: SPAWN.z, facing: -Math.PI / 2, moving: false, walkPhase: 0 };
   world.player.position.set(dummy.x, 0, dummy.z);
   return { world, cam, t: 0, dummy };
